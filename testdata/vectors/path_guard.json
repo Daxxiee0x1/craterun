@@ -1,0 +1,187 @@
+{
+ "spec": "FR-40/41/42: penjaga path tahap leksikal (symlink diuji terpisah di test plan)",
+ "cases": [
+  {
+   "input": "src/main.rs",
+   "for_write": false,
+   "expect": {
+    "ok": "src/main.rs"
+   }
+  },
+  {
+   "input": "a/./b",
+   "for_write": false,
+   "expect": {
+    "ok": "a/b"
+   }
+  },
+  {
+   "input": "a//b",
+   "for_write": false,
+   "expect": {
+    "ok": "a/b"
+   }
+  },
+  {
+   "input": "a\\b",
+   "for_write": false,
+   "expect": {
+    "ok": "a/b"
+   }
+  },
+  {
+   "input": "a/%2e%2e/b",
+   "for_write": false,
+   "expect": {
+    "ok": "a/%2e%2e/b"
+   }
+  },
+  {
+   "input": "../x",
+   "for_write": false,
+   "expect": {
+    "err": "path_outside_project"
+   }
+  },
+  {
+   "input": "a/../../x",
+   "for_write": false,
+   "expect": {
+    "err": "path_outside_project"
+   }
+  },
+  {
+   "input": "a\\..\\..\\b",
+   "for_write": false,
+   "expect": {
+    "err": "path_outside_project"
+   }
+  },
+  {
+   "input": "/etc/passwd",
+   "for_write": false,
+   "expect": {
+    "err": "path_outside_project"
+   }
+  },
+  {
+   "input": "C:\\Windows\\x",
+   "for_write": false,
+   "expect": {
+    "err": "path_outside_project"
+   }
+  },
+  {
+   "input": "\\\\?\\C:\\x",
+   "for_write": false,
+   "expect": {
+    "err": "path_outside_project"
+   }
+  },
+  {
+   "input": "//server/share",
+   "for_write": false,
+   "expect": {
+    "err": "path_outside_project"
+   }
+  },
+  {
+   "input": "",
+   "for_write": false,
+   "expect": {
+    "err": "invalid_path"
+   }
+  },
+  {
+   "input": "a\u0000b",
+   "for_write": false,
+   "expect": {
+    "err": "invalid_path"
+   }
+  },
+  {
+   "input": ".",
+   "for_write": false,
+   "expect": {
+    "err": "invalid_path"
+   }
+  },
+  {
+   "input": "CON",
+   "for_write": false,
+   "expect": {
+    "err": "reserved_name"
+   }
+  },
+  {
+   "input": "nul.txt",
+   "for_write": false,
+   "expect": {
+    "err": "reserved_name"
+   }
+  },
+  {
+   "input": "dir/COM1",
+   "for_write": false,
+   "expect": {
+    "err": "reserved_name"
+   }
+  },
+  {
+   "input": "berkas.",
+   "for_write": false,
+   "expect": {
+    "err": "reserved_name"
+   }
+  },
+  {
+   "input": "berkas ",
+   "for_write": false,
+   "expect": {
+    "err": "reserved_name"
+   }
+  },
+  {
+   "input": ".git/config",
+   "for_write": false,
+   "expect": {
+    "ok": ".git/config"
+   }
+  },
+  {
+   "input": ".git/config",
+   "for_write": true,
+   "expect": {
+    "err": "protected_path"
+   }
+  },
+  {
+   "input": ".git/hooks/pre-commit",
+   "for_write": true,
+   "expect": {
+    "err": "protected_path"
+   }
+  },
+  {
+   "input": ".GIT/hooks/x",
+   "for_write": true,
+   "expect": {
+    "err": "protected_path"
+   }
+  },
+  {
+   "input": ".gitignore",
+   "for_write": true,
+   "expect": {
+    "ok": ".gitignore"
+   }
+  },
+  {
+   "input": "é.txt",
+   "for_write": false,
+   "expect": {
+    "ok": "é.txt"
+   }
+  }
+ ]
+}

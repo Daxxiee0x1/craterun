@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=CrateRun
+GenericName=Local Code Workspace
+Comment=Store git repositories locally and run them with explicit trust and sandbox isolation
+Exec=CrateRun
+Icon=craterun
+Terminal=false
+Categories=Development;Utility;
+StartupWMClass=CrateRun

@@ -1,0 +1,13 @@
+[package]
+name = "craterun-doctor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+craterun-core.workspace = true
+craterun-env.workspace = true
+craterun-os.workspace = true
+craterun-sandbox.workspace = true

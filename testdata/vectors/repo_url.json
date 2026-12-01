@@ -1,0 +1,199 @@
+{
+ "spec": "UX-07 / FR-01: normalisasi input repo",
+ "cases": [
+  {
+   "input": "https://github.com/org/repo",
+   "expect": {
+    "kind": "https",
+    "host": "github.com",
+    "path": "org/repo",
+    "clone_url": "https://github.com/org/repo.git"
+   }
+  },
+  {
+   "input": "https://github.com/org/repo.git",
+   "expect": {
+    "kind": "https",
+    "host": "github.com",
+    "path": "org/repo",
+    "clone_url": "https://github.com/org/repo.git"
+   }
+  },
+  {
+   "input": "  https://github.com/org/repo/  ",
+   "expect": {
+    "kind": "https",
+    "host": "github.com",
+    "path": "org/repo",
+    "clone_url": "https://github.com/org/repo.git"
+   }
+  },
+  {
+   "input": "HTTPS://GitHub.com/Org/Repo",
+   "expect": {
+    "kind": "https",
+    "host": "github.com",
+    "path": "Org/Repo",
+    "clone_url": "https://github.com/Org/Repo.git"
+   }
+  },
+  {
+   "input": "github.com/org/repo",
+   "expect": {
+    "kind": "https",
+    "host": "github.com",
+    "path": "org/repo",
+    "clone_url": "https://github.com/org/repo.git"
+   }
+  },
+  {
+   "input": "git@github.com:org/repo.git",
+   "expect": {
+    "kind": "ssh",
+    "host": "github.com",
+    "path": "org/repo",
+    "clone_url": "ssh://git@github.com/org/repo.git"
+   }
+  },
+  {
+   "input": "ssh://git@gitlab.com/group/sub/repo.git",
+   "expect": {
+    "kind": "ssh",
+    "host": "gitlab.com",
+    "path": "group/sub/repo",
+    "clone_url": "ssh://git@gitlab.com/group/sub/repo.git"
+   }
+  },
+  {
+   "input": "https://github.com/org/repo/tree/main/src",
+   "expect": {
+    "kind": "https",
+    "host": "github.com",
+    "path": "org/repo",
+    "clone_url": "https://github.com/org/repo.git",
+    "ref": "main"
+   }
+  },
+  {
+   "input": "https://gitlab.com/group/sub/repo/-/tree/dev",
+   "expect": {
+    "kind": "https",
+    "host": "gitlab.com",
+    "path": "group/sub/repo",
+    "clone_url": "https://gitlab.com/group/sub/repo.git",
+    "ref": "dev"
+   }
+  },
+  {
+   "input": "https://github.com/org/repo?tab=readme#top",
+   "expect": {
+    "kind": "https",
+    "host": "github.com",
+    "path": "org/repo",
+    "clone_url": "https://github.com/org/repo.git"
+   }
+  },
+  {
+   "input": "http://localhost:3000/org/repo",
+   "expect": {
+    "kind": "http",
+    "host": "localhost:3000",
+    "path": "org/repo",
+    "clone_url": "http://localhost:3000/org/repo.git"
+   }
+  },
+  {
+   "input": "/home/me/proj",
+   "expect": {
+    "kind": "local_path",
+    "path": "/home/me/proj"
+   }
+  },
+  {
+   "input": "C:\\Users\\me\\proj",
+   "expect": {
+    "kind": "local_path",
+    "path": "C:\\Users\\me\\proj"
+   }
+  },
+  {
+   "input": "~/proj",
+   "expect": {
+    "kind": "local_path",
+    "path": "~/proj"
+   }
+  },
+  {
+   "input": "",
+   "expect": {
+    "err": "empty"
+   }
+  },
+  {
+   "input": "   ",
+   "expect": {
+    "err": "empty"
+   }
+  },
+  {
+   "input": "--upload-pack=evil",
+   "expect": {
+    "err": "looks_like_option"
+   }
+  },
+  {
+   "input": "ext::sh -c touch /tmp/x",
+   "expect": {
+    "err": "unsupported_transport"
+   }
+  },
+  {
+   "input": "file:///etc/passwd",
+   "expect": {
+    "err": "unsupported_scheme"
+   }
+  },
+  {
+   "input": "ftp://example.com/org/repo",
+   "expect": {
+    "err": "unsupported_scheme"
+   }
+  },
+  {
+   "input": "http://github.com/org/repo",
+   "expect": {
+    "err": "insecure_scheme"
+   }
+  },
+  {
+   "input": "https://user:pass@github.com/org/repo",
+   "expect": {
+    "err": "credentials_in_url"
+   }
+  },
+  {
+   "input": "https://github.com/org",
+   "expect": {
+    "err": "missing_repo"
+   }
+  },
+  {
+   "input": "https://github.com/org/repo;rm -rf /",
+   "expect": {
+    "err": "invalid_characters"
+   }
+  },
+  {
+   "input": "https://github.com/org/../repo",
+   "expect": {
+    "err": "invalid_characters"
+   }
+  },
+  {
+   "input": "bukan url",
+   "expect": {
+    "err": "unrecognized"
+   }
+  }
+ ]
+}

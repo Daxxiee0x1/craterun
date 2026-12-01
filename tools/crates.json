@@ -1,0 +1,240 @@
+{
+ "craterun-core": {
+  "layer": 0,
+  "deps": [],
+  "responsibility": "Tipe domain (Project, TrustLevel, RunConfig, IsolationLevel, RunStatus), ULID, error umum, kunci i18n. Nol I/O.",
+  "may_spawn_process": false,
+  "phase": "MVP"
+ },
+ "craterun-i18n": {
+  "layer": 1,
+  "deps": [
+   "craterun-core"
+  ],
+  "responsibility": "Katalog pesan id/en, pemilih bahasa, lint kunci hilang (FR-43).",
+  "may_spawn_process": false,
+  "phase": "MVP"
+ },
+ "craterun-store": {
+  "layer": 1,
+  "deps": [
+   "craterun-core"
+  ],
+  "responsibility": "SQLite (rusqlite), migrasi dari `schema/`, repositori (FR-01,02,12,28,30).",
+  "may_spawn_process": false,
+  "phase": "MVP"
+ },
+ "craterun-secrets": {
+  "layer": 1,
+  "deps": [
+   "craterun-core"
+  ],
+  "responsibility": "Keychain OS lewat satu trait; tidak pernah mengembalikan nilai ke IPC (FR-10,16).",
+  "may_spawn_process": false,
+  "phase": "v1"
+ },
+ "craterun-os": {
+  "layer": 1,
+  "deps": [
+   "craterun-core"
+  ],
+  "responsibility": "Path data per OS, mode portabel, buka editor eksternal, izin socket/pipe (FR-31,47).",
+  "may_spawn_process": true,
+  "phase": "MVP"
+ },
+ "craterun-fs": {
+  "layer": 1,
+  "deps": [
+   "craterun-core"
+  ],
+  "responsibility": "Penjaga path, baca/tulis aman, pohon berkas, pencarian, batas ukuran (FR-40,41,42).",
+  "may_spawn_process": false,
+  "phase": "MVP"
+ },
+ "craterun-git": {
+  "layer": 2,
+  "deps": [
+   "craterun-core",
+   "craterun-os"
+  ],
+  "responsibility": "Pembungkus binary `git` dengan argv eksplisit (FR-01,11,52,57).",
+  "may_spawn_process": true,
+  "phase": "MVP"
+ },
+ "craterun-detect": {
+  "layer": 1,
+  "deps": [
+   "craterun-core"
+  ],
+  "responsibility": "Deteksi runtime, parser `.craterun.toml`, normalisasi URL repo (FR-03,04,14,56).",
+  "may_spawn_process": false,
+  "phase": "MVP"
+ },
+ "craterun-scan": {
+  "layer": 2,
+  "deps": [
+   "craterun-core",
+   "craterun-fs"
+  ],
+  "responsibility": "Pemindaian heuristik repo, hasil = temuan untuk diperiksa (FR-26).",
+  "may_spawn_process": false,
+  "phase": "v1"
+ },
+ "craterun-env": {
+  "layer": 2,
+  "deps": [
+   "craterun-core",
+   "craterun-os"
+  ],
+  "responsibility": "Integrasi mise, environment trusted, cache bersama (FR-05,33,44,49).",
+  "may_spawn_process": true,
+  "phase": "MVP"
+ },
+ "craterun-sandbox": {
+  "layer": 2,
+  "deps": [
+   "craterun-core",
+   "craterun-os"
+  ],
+  "responsibility": "Abstraksi Podman/Docker, pembangun argumen container, profil, status isolasi (FR-09,13,25,27,44,49,51).",
+  "may_spawn_process": true,
+  "phase": "v1"
+ },
+ "craterun-trust": {
+  "layer": 3,
+  "deps": [
+   "craterun-core",
+   "craterun-store",
+   "craterun-fs",
+   "craterun-git"
+  ],
+  "responsibility": "Mesin status trust, digest skrip, diff setelah pull (FR-07,08,29,42).",
+  "may_spawn_process": false,
+  "phase": "MVP"
+ },
+ "craterun-runner": {
+  "layer": 4,
+  "deps": [
+   "craterun-core",
+   "craterun-store",
+   "craterun-env",
+   "craterun-sandbox",
+   "craterun-secrets",
+   "craterun-os",
+   "craterun-fs",
+   "craterun-trust"
+  ],
+  "responsibility": "Supervisor proses, siklus run, sanitizer log, PTY, port, perubahan berkas (FR-06,23,24,30,32,35,51,52).",
+  "may_spawn_process": true,
+  "phase": "MVP"
+ },
+ "craterun-doctor": {
+  "layer": 3,
+  "deps": [
+   "craterun-core",
+   "craterun-env",
+   "craterun-sandbox",
+   "craterun-os"
+  ],
+  "responsibility": "Pemeriksaan sistem hanya-baca dan penyamaran path (FR-38,50).",
+  "may_spawn_process": true,
+  "phase": "v1"
+ },
+ "craterun-update": {
+  "layer": 2,
+  "deps": [
+   "craterun-core",
+   "craterun-os"
+  ],
+  "responsibility": "Cek versi opsional ke GitHub Releases (FR-48).",
+  "may_spawn_process": false,
+  "phase": "v1"
+ },
+ "craterun-ipc": {
+  "layer": 1,
+  "deps": [
+   "craterun-core"
+  ],
+  "responsibility": "Tipe protokol, transport socket/pipe, klien dan server JSON-RPC (FR-36,37).",
+  "may_spawn_process": false,
+  "phase": "MVP"
+ },
+ "craterund": {
+  "layer": 5,
+  "deps": [
+   "craterun-core",
+   "craterun-i18n",
+   "craterun-store",
+   "craterun-secrets",
+   "craterun-os",
+   "craterun-fs",
+   "craterun-git",
+   "craterun-detect",
+   "craterun-scan",
+   "craterun-env",
+   "craterun-sandbox",
+   "craterun-trust",
+   "craterun-runner",
+   "craterun-doctor",
+   "craterun-update",
+   "craterun-ipc"
+  ],
+  "responsibility": "Biner daemon: merakit semua crate, melayani IPC (FR-37).",
+  "may_spawn_process": false,
+  "phase": "MVP"
+ },
+ "craterun-cli": {
+  "layer": 2,
+  "deps": [
+   "craterun-core",
+   "craterun-i18n",
+   "craterun-ipc"
+  ],
+  "responsibility": "Biner `craterun`: klien tipis; tidak bergantung pada crate logika (FR-36).",
+  "may_spawn_process": false,
+  "phase": "MVP"
+ },
+ "craterun-ai": {
+  "layer": 2,
+  "deps": [
+   "craterun-core",
+   "craterun-secrets",
+   "craterun-store"
+  ],
+  "responsibility": "Adapter OpenAI/Anthropic-compatible, izin per proyek (FR-15..21).",
+  "may_spawn_process": false,
+  "phase": "Setelah v1"
+ },
+ "craterun-analysis": {
+  "layer": 5,
+  "deps": [
+   "craterun-core",
+   "craterun-sandbox",
+   "craterun-runner"
+  ],
+  "responsibility": "Mode analisis dan pengawasan perilaku, bergantung riset (FR-34,54).",
+  "may_spawn_process": true,
+  "phase": "Nanti"
+ },
+ "craterun-deps": {
+  "layer": 2,
+  "deps": [
+   "craterun-core",
+   "craterun-detect",
+   "craterun-store"
+  ],
+  "responsibility": "Pemeriksaan dependensi/SBOM opsional (FR-53).",
+  "may_spawn_process": false,
+  "phase": "Nanti"
+ },
+ "craterun-plugins": {
+  "layer": 2,
+  "deps": [
+   "craterun-core",
+   "craterun-detect"
+  ],
+  "responsibility": "Plugin detektor deklaratif, tanpa kode (FR-55).",
+  "may_spawn_process": false,
+  "phase": "Nanti"
+ }
+}

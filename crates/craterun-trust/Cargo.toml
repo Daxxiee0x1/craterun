@@ -1,0 +1,13 @@
+[package]
+name = "craterun-trust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+craterun-core.workspace = true
+craterun-fs.workspace = true
+craterun-store.workspace = true
+serde.workspace = true

@@ -1,0 +1,67 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/craterun-core",
+    "crates/craterun-i18n",
+    "crates/craterun-store",
+    "crates/craterun-secrets",
+    "crates/craterun-os",
+    "crates/craterun-fs",
+    "crates/craterun-git",
+    "crates/craterun-detect",
+    "crates/craterun-scan",
+    "crates/craterun-env",
+    "crates/craterun-sandbox",
+    "crates/craterun-trust",
+    "crates/craterun-runner",
+    "crates/craterun-doctor",
+    "crates/craterun-update",
+    "crates/craterun-ipc",
+    "crates/craterund",
+    "crates/craterun-cli",
+    "crates/craterun-ai",
+    "crates/craterun-analysis",
+    "crates/craterun-deps",
+    "crates/craterun-plugins",
+]
+exclude = ["ui/gpui", "app/craterun-desktop"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+license = "Apache-2.0"
+repository = "https://github.com/Daxxiee0x1/craterun"
+
+[workspace.dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+clap = { version = "4.5", features = ["derive"] }
+directories = "5.0"
+rusqlite = { version = "0.32", features = ["bundled", "modern_sqlite"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+thiserror = "2.0"
+tokio = { version = "1.42", features = ["rt-multi-thread", "macros", "net", "io-util", "process", "sync", "time", "signal", "fs"] }
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ulid = "1.1"
+unicode-normalization = "0.1"
+
+craterun-core = { path = "crates/craterun-core" }
+craterun-i18n = { path = "crates/craterun-i18n" }
+craterun-store = { path = "crates/craterun-store" }
+craterun-secrets = { path = "crates/craterun-secrets" }
+craterun-os = { path = "crates/craterun-os" }
+craterun-fs = { path = "crates/craterun-fs" }
+craterun-git = { path = "crates/craterun-git" }
+craterun-detect = { path = "crates/craterun-detect" }
+craterun-scan = { path = "crates/craterun-scan" }
+craterun-env = { path = "crates/craterun-env" }
+craterun-sandbox = { path = "crates/craterun-sandbox" }
+craterun-trust = { path = "crates/craterun-trust" }
+craterun-runner = { path = "crates/craterun-runner" }
+craterun-doctor = { path = "crates/craterun-doctor" }
+craterun-update = { path = "crates/craterun-update" }
+craterun-ipc = { path = "crates/craterun-ipc" }

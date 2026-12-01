@@ -1,0 +1,6 @@
+[runtime]
+name = "python"
+version = "3.12"
+
+[run]
+command = "python main.py"

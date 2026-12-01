@@ -1,0 +1,22 @@
+CrateRun (Local Code Workspace)
+Copyright 2026 Daxxiee0x1
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party software notices
+----------------------------
+Compiled binaries statically link open-source Rust crates listed in Cargo.lock,
+ui/gpui/Cargo.lock, and app/craterun-desktop/Cargo.lock, including:
+
+- GPUI 0.2.2 and sibling gpui* crates (Zed Industries), licensed under Apache-2.0.
+- ring 0.17.14, licensed under Apache-2.0 AND ISC.
+- rusqlite 0.32.1 / libsqlite3-sys 0.30.1 (MIT) bundling SQLite (Public Domain).
+- ICU4X crates (icu_*), licensed under Unicode-3.0.
+- option-ext 0.2.0, dwrote 0.11.5, and cbindgen 0.28.0, licensed under MPL-2.0.
+  Unmodified source code for MPL-2.0 crates is available on crates.io under
+  their respective crate names and versions locked in the Cargo.lock files.
+- Additional crates licensed under MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause,
+  ISC, Zlib, CC0-1.0, Apache-2.0 WITH LLVM-exception, and NCSA.
+
+External runtime tools (git, mise, podman, docker) are invoked as separate
+processes and are not bundled inside the release binaries.

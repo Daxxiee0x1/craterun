@@ -1,0 +1,317 @@
+use craterun_i18n::tr;
+use gpui::{Context, Div, FontWeight, div, prelude::*, px};
+
+use crate::app_state::CrateRunApp;
+use crate::components::ui::{primary_button, secondary_button, trust_badge};
+use crate::theme::{Palette, TypeScale};
+
+pub fn render_snippets(
+    app: &CrateRunApp,
+    pal: Palette,
+    ty: TypeScale,
+    cx: &mut Context<CrateRunApp>,
+) -> Div {
+    let loc = app.locale;
+
+    let mut page = div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .p_6()
+        .gap_5();
+
+    page = page.child(
+        div()
+            .flex()
+            .items_end()
+            .justify_between()
+            .gap_4()
+            .flex_wrap()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(ty.title))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_primary)
+                            .child(tr(loc, "snippets.title")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(ty.body))
+                            .text_color(pal.text_secondary)
+                            .child(tr(loc, "snippets.subtitle")),
+                    ),
+            )
+            .child(primary_button(
+                "snippet-new-toggle",
+                if app.snippet_creating {
+                    tr(loc, "action.cancel")
+                } else {
+                    tr(loc, "snippets.new_btn")
+                },
+                !app.daemon_connected,
+                pal,
+                ty,
+                cx.listener(|this, _, _, cx| {
+                    this.snippet_creating = !this.snippet_creating;
+                    cx.notify();
+                }),
+            )),
+    );
+
+    // Optional create-snippet form (always starts Untrusted, FR-12)
+    if app.snippet_creating {
+        page = page.child(
+            div()
+                .p_4()
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(pal.border_control)
+                .bg(pal.surface)
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(180.0))
+                                .child(app.snippet_name_input.clone()),
+                        )
+                        .child(div().w(px(160.0)).child(app.snippet_lang_input.clone()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(200.0))
+                                .child(app.snippet_desc_input.clone()),
+                        ),
+                )
+                .child(app.snippet_body_input.clone())
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_3()
+                        .child(secondary_button(
+                            "snip-cancel-btn",
+                            tr(loc, "action.cancel"),
+                            false,
+                            false,
+                            pal,
+                            ty,
+                            cx.listener(|this, _, _, cx| {
+                                this.snippet_creating = false;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(primary_button(
+                            "snip-submit-btn",
+                            tr(loc, "action.create"),
+                            false,
+                            pal,
+                            ty,
+                            cx.listener(|this, _, _, cx| {
+                                this.submit_create_snippet(cx);
+                            }),
+                        )),
+                ),
+        );
+    }
+
+    page = page.child(
+        div()
+            .max_w(px(420.0))
+            .child(app.snippet_search_input.clone()),
+    );
+
+    if app.snippets.is_empty() {
+        return page.child(
+            div()
+                .p_8()
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(pal.divider)
+                .bg(pal.surface)
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(ty.subhead))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text_primary)
+                        .child(tr(loc, "snippets.empty_title")),
+                )
+                .child(
+                    div()
+                        .text_size(px(ty.body))
+                        .text_color(pal.text_secondary)
+                        .child(tr(loc, "snippets.empty_desc")),
+                ),
+        );
+    }
+
+    let mut list_pane = div()
+        .id("snippets-list-scroll")
+        .flex_1()
+        .h_full()
+        .overflow_y_scroll()
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(pal.divider)
+        .bg(pal.surface)
+        .flex()
+        .flex_col();
+
+    for (ix, snip) in app.snippets.iter().enumerate() {
+        let sid = snip.id.clone();
+        let selected = app
+            .selected_snippet
+            .as_ref()
+            .is_some_and(|d| d.snippet.id == snip.id);
+        list_pane = list_pane.child(
+            div()
+                .id(("snip-row", ix))
+                .px_4()
+                .py_3()
+                .border_b_1()
+                .border_color(pal.divider)
+                .bg(if selected {
+                    pal.surface_hover
+                } else {
+                    pal.surface
+                })
+                .cursor_pointer()
+                .hover(move |s| s.bg(pal.surface_hover))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.load_snippet_detail(sid.clone(), cx);
+                }))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .font_family("IBM Plex Mono")
+                                .text_size(px(ty.body))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.text_primary)
+                                .child(snip.name.clone()),
+                        )
+                        .child(trust_badge(snip.trust_level, false, loc, pal, ty)),
+                )
+                .when(!snip.description.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .text_size(px(ty.meta))
+                            .text_color(pal.text_secondary)
+                            .child(snip.description.clone()),
+                    )
+                })
+                .child(
+                    div()
+                        .font_family("IBM Plex Mono")
+                        .text_size(px(ty.meta))
+                        .text_color(pal.text_muted)
+                        .child(format!("{} · {}", snip.language, snip.file_path)),
+                ),
+        );
+    }
+
+    let detail_pane = if let Some(detail) = app.selected_snippet.as_ref() {
+        div()
+            .flex_1()
+            .h_full()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(pal.divider)
+            .bg(pal.surface)
+            .p_5()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .font_family("IBM Plex Mono")
+                                    .text_size(px(ty.subhead))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text_primary)
+                                    .child(detail.snippet.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(ty.body))
+                                    .text_color(pal.text_secondary)
+                                    .child(detail.snippet.description.clone()),
+                            ),
+                    )
+                    .child(trust_badge(detail.snippet.trust_level, false, loc, pal, ty)),
+            )
+            .child(
+                div()
+                    .id("snippet-body-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .p_4()
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(pal.divider)
+                    .bg(pal.bg)
+                    .font_family("IBM Plex Mono")
+                    .text_size(px(ty.meta))
+                    .text_color(pal.text_primary)
+                    .child(detail.body.clone()),
+            )
+    } else {
+        div()
+            .flex_1()
+            .h_full()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(pal.divider)
+            .bg(pal.surface)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(ty.body))
+            .text_color(pal.text_muted)
+            .child(tr(loc, "files.empty_selection"))
+    };
+
+    page.child(
+        div()
+            .flex_1()
+            .overflow_hidden()
+            .flex()
+            .gap_4()
+            .child(list_pane)
+            .child(detail_pane),
+    )
+}

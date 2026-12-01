@@ -1,0 +1,17 @@
+[project]
+name = "contoh-web"
+
+[runtime]
+name = "node"
+version = "20"
+
+[run]
+install = "npm ci"
+command = ["npm", "start"]
+workdir = "."
+
+[env]
+NODE_ENV = "development"
+
+[ports]
+expose = [3000]

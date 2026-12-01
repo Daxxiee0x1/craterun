@@ -1,0 +1,5 @@
+[run]
+command = "npm start"
+
+[ports]
+expose = [70000]

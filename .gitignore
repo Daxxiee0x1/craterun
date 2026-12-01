@@ -1,0 +1,12 @@
+/target
+/ui/tauri/dist
+/ui/tauri/node_modules
+/ui/tauri/src-tauri/target
+/ui/gpui/target
+/app/craterun-desktop/target
+/dist
+__pycache__/
+*.pyc
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm

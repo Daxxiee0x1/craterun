@@ -1,0 +1,8 @@
+[runtime]
+name = "go"
+version = "1.22"
+
+[run]
+command = ["go", "run", "./cmd/app"]
+workdir = "services/api"
+timeout_s = 600

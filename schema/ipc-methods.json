@@ -1,0 +1,463 @@
+{
+ "protocol_version": 1,
+ "methods": [
+  {
+   "name": "daemon.handshake",
+   "callers": "any",
+   "params": "client_kind(ui|cli), protocol_version, ui_token?",
+   "result": "server_version, session_id, capabilities[]",
+   "fr": "FR-37",
+   "notes": "Wajib pertama. ui_token hanya diterima bila client_kind=ui."
+  },
+  {
+   "name": "daemon.shutdown",
+   "callers": "ui",
+   "params": "-",
+   "result": "ok",
+   "fr": "FR-37",
+   "notes": "Quit penuh: hentikan semua run lalu keluar."
+  },
+  {
+   "name": "daemon.state",
+   "callers": "any",
+   "params": "-",
+   "result": "running_runs[], tray_visible",
+   "fr": "FR-37",
+   "notes": "Dipakai tray dan dock."
+  },
+  {
+   "name": "project.list",
+   "callers": "any",
+   "params": "filter?{trust,tag,q,running}",
+   "result": "Project[]",
+   "fr": "FR-02",
+   "notes": "Terurut last_run_at menurun."
+  },
+  {
+   "name": "project.get",
+   "callers": "any",
+   "params": "id",
+   "result": "Project + detected_runtime",
+   "fr": "FR-02",
+   "notes": ""
+  },
+  {
+   "name": "project.import",
+   "callers": "any",
+   "params": "source{url|path}, name?",
+   "result": "project_id, progress_token",
+   "fr": "FR-01",
+   "notes": "Asinkron; progres lewat notifikasi project.progress. URL dinormalisasi (UX-07). Hasil selalu untrusted."
+  },
+  {
+   "name": "project.remove",
+   "callers": "ui",
+   "params": "id",
+   "result": "ok",
+   "fr": "FR-01",
+   "notes": "Butuh konfirmasi UI."
+  },
+  {
+   "name": "trust.request",
+   "callers": "any",
+   "params": "project_id, to_level",
+   "result": "request_id",
+   "fr": "FR-07,FR-36",
+   "notes": "Tidak mengubah apa pun. Daemon mengirim trust.confirmationRequested ke UI."
+  },
+  {
+   "name": "trust.confirm",
+   "callers": "ui",
+   "params": "request_id, decision(allow|deny)",
+   "result": "project_id, trust_level",
+   "fr": "FR-07,FR-36",
+   "notes": "Satu-satunya jalan ke trusted. Menulis trust_events dengan actor=ui."
+  },
+  {
+   "name": "trust.history",
+   "callers": "any",
+   "params": "project_id",
+   "result": "TrustEvent[]",
+   "fr": "FR-07",
+   "notes": ""
+  },
+  {
+   "name": "config.get",
+   "callers": "any",
+   "params": "project_id",
+   "result": "RunConfig, detection{runtime,version,confidence,source_file}",
+   "fr": "FR-03,FR-04",
+   "notes": ""
+  },
+  {
+   "name": "config.validate",
+   "callers": "any",
+   "params": "project_id, candidate_toml",
+   "result": "errors[]",
+   "fr": "FR-04",
+   "notes": "Tidak menulis berkas."
+  },
+  {
+   "name": "run.preview",
+   "callers": "any",
+   "params": "project_id|snippet_id, mode",
+   "result": "steps[{phase,command}], isolation_level, findings[]",
+   "fr": "FR-25",
+   "notes": "Tidak menjalankan apa pun."
+  },
+  {
+   "name": "run.start",
+   "callers": "any",
+   "params": "project_id|snippet_id, mode(sandbox|host), preview_token",
+   "result": "run_id",
+   "fr": "FR-06,FR-08,FR-09",
+   "notes": "preview_token dari run.preview wajib. Galat TRUST_REQUIRED bila host+untrusted."
+  },
+  {
+   "name": "run.stop",
+   "callers": "any",
+   "params": "run_id",
+   "result": "ok",
+   "fr": "FR-06",
+   "notes": ""
+  },
+  {
+   "name": "run.status",
+   "callers": "any",
+   "params": "run_id",
+   "result": "Run",
+   "fr": "FR-06,FR-30",
+   "notes": ""
+  },
+  {
+   "name": "run.list",
+   "callers": "any",
+   "params": "project_id, limit?",
+   "result": "Run[]",
+   "fr": "FR-30",
+   "notes": ""
+  },
+  {
+   "name": "logs.read",
+   "callers": "any",
+   "params": "run_id, from_seq, limit<=5000",
+   "result": "LogLine[], next_seq",
+   "fr": "FR-23,FR-24",
+   "notes": "Sumber: berkas log penuh."
+  },
+  {
+   "name": "logs.subscribe",
+   "callers": "any",
+   "params": "run_id, from_seq?",
+   "result": "subscription_id",
+   "fr": "FR-23",
+   "notes": "Mengalirkan notifikasi logs.line."
+  },
+  {
+   "name": "logs.unsubscribe",
+   "callers": "any",
+   "params": "subscription_id",
+   "result": "ok",
+   "fr": "FR-23",
+   "notes": ""
+  },
+  {
+   "name": "fs.tree",
+   "callers": "any",
+   "params": "project_id, path",
+   "result": "entries[{name,kind,size}]",
+   "fr": "FR-40",
+   "notes": "Tidak mengikuti symlink keluar proyek."
+  },
+  {
+   "name": "fs.read",
+   "callers": "any",
+   "params": "project_id, path, max_bytes<=2MiB",
+   "result": "content|binary_info, truncated",
+   "fr": "FR-40",
+   "notes": "Batas ukuran; biner tidak dimuat."
+  },
+  {
+   "name": "fs.search",
+   "callers": "any",
+   "params": "project_id, query, scope(file|project)",
+   "result": "matches[]",
+   "fr": "FR-40",
+   "notes": ""
+  },
+  {
+   "name": "fs.write",
+   "callers": "ui",
+   "params": "project_id, path, content, base_sha",
+   "result": "new_sha",
+   "fr": "FR-41,FR-42",
+   "notes": "Tolak bila base_sha usang (CONFLICT). Berkas penentu eksekusi memicu alur FR-29."
+  },
+  {
+   "name": "fs.create",
+   "callers": "ui",
+   "params": "project_id, path, kind(file|dir)",
+   "result": "ok",
+   "fr": "FR-41",
+   "notes": ""
+  },
+  {
+   "name": "fs.rename",
+   "callers": "ui",
+   "params": "project_id, from, to",
+   "result": "ok",
+   "fr": "FR-41",
+   "notes": ""
+  },
+  {
+   "name": "fs.delete",
+   "callers": "ui",
+   "params": "project_id, path, confirm=true",
+   "result": "ok",
+   "fr": "FR-41",
+   "notes": "Ke tempat sampah/undo 10 detik (UX-13)."
+  },
+  {
+   "name": "git.status",
+   "callers": "any",
+   "params": "project_id",
+   "result": "branch, head, changes[]",
+   "fr": "FR-11",
+   "notes": ""
+  },
+  {
+   "name": "git.diff",
+   "callers": "any",
+   "params": "project_id, path?",
+   "result": "unified_diff",
+   "fr": "FR-11,FR-52",
+   "notes": ""
+  },
+  {
+   "name": "git.commit",
+   "callers": "ui",
+   "params": "project_id, message, paths[]",
+   "result": "commit",
+   "fr": "FR-11",
+   "notes": ""
+  },
+  {
+   "name": "git.pull",
+   "callers": "any",
+   "params": "project_id",
+   "result": "commit, script_diff?, needs_reconfirm",
+   "fr": "FR-11,FR-29",
+   "notes": "Bila skrip berubah pada proyek trusted: set trust_needs_reconfirm."
+  },
+  {
+   "name": "scan.run",
+   "callers": "any",
+   "params": "project_id",
+   "result": "findings[]",
+   "fr": "FR-26",
+   "notes": "Label hasil: temuan untuk diperiksa."
+  },
+  {
+   "name": "sandbox.status",
+   "callers": "any",
+   "params": "-",
+   "result": "engine, version, isolation_level, reason?",
+   "fr": "FR-09,FR-22",
+   "notes": ""
+  },
+  {
+   "name": "ports.list",
+   "callers": "any",
+   "params": "run_id",
+   "result": "ports[]",
+   "fr": "FR-51",
+   "notes": ""
+  },
+  {
+   "name": "ports.publish",
+   "callers": "ui",
+   "params": "run_id, port",
+   "result": "host_port",
+   "fr": "FR-51",
+   "notes": "Hanya bind 127.0.0.1."
+  },
+  {
+   "name": "changes.list",
+   "callers": "any",
+   "params": "run_id",
+   "result": "file_changes[]",
+   "fr": "FR-52",
+   "notes": ""
+  },
+  {
+   "name": "usage.get",
+   "callers": "any",
+   "params": "project_id?",
+   "result": "disk_usage[]",
+   "fr": "FR-28",
+   "notes": ""
+  },
+  {
+   "name": "usage.clean",
+   "callers": "ui",
+   "params": "project_id, kinds[]",
+   "result": "freed_bytes",
+   "fr": "FR-28",
+   "notes": ""
+  },
+  {
+   "name": "snippet.list",
+   "callers": "any",
+   "params": "q?, tag?",
+   "result": "Snippet[]",
+   "fr": "FR-12",
+   "notes": ""
+  },
+  {
+   "name": "snippet.get",
+   "callers": "any",
+   "params": "id",
+   "result": "Snippet + versions[]",
+   "fr": "FR-12",
+   "notes": ""
+  },
+  {
+   "name": "snippet.create",
+   "callers": "ui",
+   "params": "name, language, body, tags[]",
+   "result": "id",
+   "fr": "FR-12",
+   "notes": ""
+  },
+  {
+   "name": "secret.set",
+   "callers": "ui",
+   "params": "project_id, name, value",
+   "result": "ok",
+   "fr": "FR-10",
+   "notes": "Nilai langsung ke keychain; tidak pernah dikembalikan."
+  },
+  {
+   "name": "secret.list",
+   "callers": "any",
+   "params": "project_id",
+   "result": "names[]",
+   "fr": "FR-10",
+   "notes": "Hanya nama."
+  },
+  {
+   "name": "doctor.run",
+   "callers": "any",
+   "params": "-",
+   "result": "checks[{id,status,detail,fix}]",
+   "fr": "FR-50",
+   "notes": "Hanya baca."
+  },
+  {
+   "name": "settings.get",
+   "callers": "any",
+   "params": "key?",
+   "result": "settings",
+   "fr": "FR-43,FR-47,FR-48",
+   "notes": ""
+  },
+  {
+   "name": "settings.set",
+   "callers": "ui",
+   "params": "key, value",
+   "result": "ok",
+   "fr": "FR-43,FR-47,FR-48",
+   "notes": ""
+  },
+  {
+   "name": "os.openInEditor",
+   "callers": "ui",
+   "params": "project_id, path",
+   "result": "ok",
+   "fr": "FR-31",
+   "notes": ""
+  },
+  {
+   "name": "update.check",
+   "callers": "any",
+   "params": "-",
+   "result": "latest, current, url",
+   "fr": "FR-48",
+   "notes": "Hanya bila diaktifkan."
+  }
+ ],
+ "notifications": [
+  {
+   "name": "run.statusChanged",
+   "params": "run_id, status, exit_code?",
+   "fr": "FR-06"
+  },
+  {
+   "name": "logs.line",
+   "params": "subscription_id, run_id, seq, stream(stdout|stderr|app), ts, text",
+   "fr": "FR-23"
+  },
+  {
+   "name": "project.progress",
+   "params": "progress_token, step, of, label, bytes?, eta_s?",
+   "fr": "FR-01,UX-01"
+  },
+  {
+   "name": "trust.confirmationRequested",
+   "params": "request_id, project_id, to_level, requested_via",
+   "fr": "FR-36"
+  },
+  {
+   "name": "daemon.stateChanged",
+   "params": "running_runs, sandbox",
+   "fr": "FR-37"
+  }
+ ],
+ "errors": [
+  {
+   "code": -32001,
+   "name": "TRUST_REQUIRED",
+   "meaning": "Aksi butuh status trusted atau sandbox."
+  },
+  {
+   "code": -32002,
+   "name": "SANDBOX_UNAVAILABLE",
+   "meaning": "Podman/Docker tidak tersedia; sertakan langkah perbaikan."
+  },
+  {
+   "code": -32003,
+   "name": "PATH_OUTSIDE_PROJECT",
+   "meaning": "Path keluar dari folder proyek (termasuk lewat symlink)."
+  },
+  {
+   "code": -32004,
+   "name": "NOT_FOUND",
+   "meaning": ""
+  },
+  {
+   "code": -32005,
+   "name": "CONFLICT",
+   "meaning": "base_sha usang, atau proyek sudah berjalan."
+  },
+  {
+   "code": -32006,
+   "name": "UI_CONFIRMATION_REQUIRED",
+   "meaning": "Metode khusus UI dipanggil oleh klien cli."
+  },
+  {
+   "code": -32007,
+   "name": "LIMIT_EXCEEDED",
+   "meaning": "Melebihi batas ukuran/jumlah."
+  },
+  {
+   "code": -32008,
+   "name": "CANCELED",
+   "meaning": ""
+  },
+  {
+   "code": -32009,
+   "name": "UNSUPPORTED_ON_OS",
+   "meaning": "Fitur belum tersedia di OS ini; sertakan alasan."
+  }
+ ]
+}
