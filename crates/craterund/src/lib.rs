@@ -866,7 +866,12 @@ mod tests {
 
     #[tokio::test]
     async fn end_to_end_ipc_enforces_cli_vs_ui_trust_and_runs_trusted_project() {
-        let base = std::env::temp_dir().join(format!("craterund-e2e-{}", new_id()));
+        let tmp_root = if cfg!(target_os = "macos") {
+            PathBuf::from("/tmp")
+        } else {
+            std::env::temp_dir()
+        };
+        let base = tmp_root.join(format!("cr-e2e-{}", new_id()));
         let sample_proj = base.join("sample-py");
         std::fs::create_dir_all(&sample_proj).unwrap();
         std::fs::write(
