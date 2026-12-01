@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use craterun_core::{new_id, now_utc, CrateRunError, RequestedVia, Snippet, SourceKind, TrustLevel};
+use craterun_core::{
+    new_id, now_utc, CrateRunError, RequestedVia, Snippet, SourceKind, TrustLevel,
+};
 use craterun_detect::{
     detect_project, diagnose_stderr, normalize_repo_input, parse_and_validate_craterun_toml,
     NormalizedRepo,
@@ -867,7 +869,11 @@ mod tests {
         let base = std::env::temp_dir().join(format!("craterund-e2e-{}", new_id()));
         let sample_proj = base.join("sample-py");
         std::fs::create_dir_all(&sample_proj).unwrap();
-        std::fs::write(sample_proj.join("main.py"), "print('halo dari craterund')\n").unwrap();
+        std::fs::write(
+            sample_proj.join("main.py"),
+            "print('halo dari craterund')\n",
+        )
+        .unwrap();
         let mut py_cmd = craterun_os::detect_python_argv();
         py_cmd.push("main.py".to_string());
         let cmd_json = serde_json::to_string(&py_cmd).unwrap();

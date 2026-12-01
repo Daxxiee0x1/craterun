@@ -91,11 +91,9 @@ impl TrustManager {
         to_level: TrustLevel,
         requested_via: RequestedVia,
     ) -> Result<PendingTrustRequest, CrateRunError> {
-        let project = store
-            .get_project(project_id)?
-            .ok_or_else(|| {
-                CrateRunError::NotFound(format!("proyek {project_id} tidak ditemukan"))
-            })?;
+        let project = store.get_project(project_id)?.ok_or_else(|| {
+            CrateRunError::NotFound(format!("proyek {project_id} tidak ditemukan"))
+        })?;
         validate_transition(project.trust_level, to_level, TrustActor::Ui)?;
 
         let req = PendingTrustRequest {

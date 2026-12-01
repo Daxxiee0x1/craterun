@@ -242,7 +242,9 @@ pub fn current_user_sid() -> Result<String, CrateRunError> {
     // SAFETY: buf berisi struct TOKEN_USER yang diinisialisasi kernel Windows.
     let sid_ptr_raw = unsafe { (*buf.as_ptr().cast::<TokenUser>()).user.sid };
     if sid_ptr_raw.is_null() {
-        return Err(CrateRunError::Internal("SID pengguna Windows kosong".into()));
+        return Err(CrateRunError::Internal(
+            "SID pengguna Windows kosong".into(),
+        ));
     }
 
     let mut sid_wide: *mut u16 = null_mut();

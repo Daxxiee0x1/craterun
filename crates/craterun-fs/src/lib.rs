@@ -250,7 +250,8 @@ pub fn list_tree(project_root: &Path, rel_dir: &str) -> Result<Vec<FileEntry>, C
     for entry in entries {
         let entry = entry.map_err(|e| CrateRunError::Internal(e.to_string()))?;
         let full = entry.path();
-        let meta = fs::symlink_metadata(&full).map_err(|e| CrateRunError::Internal(e.to_string()))?;
+        let meta =
+            fs::symlink_metadata(&full).map_err(|e| CrateRunError::Internal(e.to_string()))?;
         if is_symlink_or_reparse_point(&meta) {
             continue;
         }
@@ -290,7 +291,9 @@ pub fn read_file_bounded(
         ));
     }
     if !meta.is_file() {
-        return Err(CrateRunError::Validation("target bukan berkas biasa".into()));
+        return Err(CrateRunError::Validation(
+            "target bukan berkas biasa".into(),
+        ));
     }
     let mut file = fs::File::open(&path).map_err(|e| CrateRunError::Internal(e.to_string()))?;
     let mut buf = Vec::with_capacity(limit.min(meta.len() as usize));
@@ -347,7 +350,9 @@ pub fn write_file_checked(
 pub fn create_entry(project_root: &Path, rel: &str, is_dir: bool) -> Result<(), CrateRunError> {
     let path = resolve_under_root(project_root, rel, true)?;
     if path.exists() {
-        return Err(CrateRunError::Conflict("berkas atau folder sudah ada".into()));
+        return Err(CrateRunError::Conflict(
+            "berkas atau folder sudah ada".into(),
+        ));
     }
     if is_dir {
         fs::create_dir_all(&path).map_err(|e| CrateRunError::Internal(e.to_string()))?;
@@ -364,7 +369,9 @@ pub fn rename_entry(project_root: &Path, from: &str, to: &str) -> Result<(), Cra
     let src = resolve_under_root(project_root, from, true)?;
     let dst = resolve_under_root(project_root, to, true)?;
     if !src.exists() {
-        return Err(CrateRunError::NotFound("berkas asal tidak ditemukan".into()));
+        return Err(CrateRunError::NotFound(
+            "berkas asal tidak ditemukan".into(),
+        ));
     }
     if dst.exists() {
         return Err(CrateRunError::Conflict("berkas tujuan sudah ada".into()));
@@ -417,7 +424,8 @@ fn walk_search(
         }
         let entry = entry.map_err(|e| CrateRunError::Internal(e.to_string()))?;
         let path = entry.path();
-        let meta = fs::symlink_metadata(&path).map_err(|e| CrateRunError::Internal(e.to_string()))?;
+        let meta =
+            fs::symlink_metadata(&path).map_err(|e| CrateRunError::Internal(e.to_string()))?;
         if is_symlink_or_reparse_point(&meta) {
             continue;
         }
