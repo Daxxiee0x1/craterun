@@ -135,11 +135,18 @@ To keep data alongside the binary (FR-47):
 - `mise` (for trusted project environments)
 - `podman` (recommended rootless on Linux) or `docker` (for untrusted container sandboxes)
 
-On Debian or Ubuntu Linux, install the desktop build headers first:
+On Linux, install the desktop build headers first (GPUI supports both Wayland and X11 with Vulkan):
 
 ```bash
+# Debian / Ubuntu
 sudo apt-get update
 sudo apt-get install -y libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libfontconfig1-dev pkg-config
+
+# Arch Linux / Omarchy
+sudo pacman -S --needed libxcb libxkbcommon libxkbcommon-x11 vulkan-icd-loader vulkan-headers fontconfig pkgconf
+
+# Fedora
+sudo dnf install libxcb-devel libxkbcommon-devel libxkbcommon-x11-devel vulkan-loader-devel vulkan-headers fontconfig-devel pkgconf-pkg-config
 ```
 
 On Windows, `--release` builds require the Windows 10 or 11 SDK (`fxc.exe`, included with Visual Studio Build Tools) so GPUI can compile HLSL shaders.
