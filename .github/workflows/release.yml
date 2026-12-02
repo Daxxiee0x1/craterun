@@ -59,12 +59,15 @@ jobs:
         run: |
           $tag = $env:RELEASE_TAG
           $stage = "dist/CrateRun-$tag-windows-x86_64"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          New-Item -ItemType Directory -Force -Path "$stage/cli" | Out-Null
           Copy-Item "app/craterun-desktop/target/release/CrateRun.exe" "$stage/CrateRun.exe"
-          Copy-Item "target/release/craterun.exe" "$stage/craterun.exe"
+          Copy-Item "target/release/craterun.exe" "$stage/cli/craterun.exe"
           Copy-Item "README.md" "$stage/README.md"
           Copy-Item "LICENSE" "$stage/LICENSE"
           Copy-Item "NOTICE" "$stage/NOTICE"
+          if ((Get-Item "$stage/CrateRun.exe").Length -lt 5MB) {
+            throw "CrateRun.exe terlalu kecil, kemungkinan tertimpa binary CLI"
+          }
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/CrateRun-$tag-windows-x86_64.zip" -Force
       - uses: actions/upload-artifact@v4
         with:
@@ -90,14 +93,18 @@ jobs:
           set -euo pipefail
           TAG="$RELEASE_TAG"
           APP_DIR="dist/CrateRun.app"
-          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" dist/dmg-root
+          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources/cli" dist/dmg-root
           cp packaging/macos/Info.plist "$APP_DIR/Contents/Info.plist"
           cp assets/icons/icon.icns "$APP_DIR/Contents/Resources/icon.icns"
           cp LICENSE "$APP_DIR/Contents/Resources/LICENSE"
           cp NOTICE "$APP_DIR/Contents/Resources/NOTICE"
           cp app/craterun-desktop/target/release/CrateRun "$APP_DIR/Contents/MacOS/CrateRun"
-          cp target/release/craterun "$APP_DIR/Contents/MacOS/craterun"
-          chmod +x "$APP_DIR/Contents/MacOS/CrateRun" "$APP_DIR/Contents/MacOS/craterun"
+          cp target/release/craterun "$APP_DIR/Contents/Resources/cli/craterun"
+          chmod +x "$APP_DIR/Contents/MacOS/CrateRun" "$APP_DIR/Contents/Resources/cli/craterun"
+          if [ "$(stat -f%z "$APP_DIR/Contents/MacOS/CrateRun")" -lt 5000000 ]; then
+            echo "CrateRun macOS binary terlalu kecil, kemungkinan tertimpa binary CLI" >&2
+            exit 1
+          fi
           cp -R "$APP_DIR" dist/dmg-root/CrateRun.app
           ln -s /Applications dist/dmg-root/Applications
           hdiutil create -volname "CrateRun" -srcfolder dist/dmg-root -ov -format UDZO "dist/CrateRun-${TAG}-macos-arm64.dmg"
@@ -202,8 +209,8 @@ jobs:
             Local-first desktop workspace and CLI written in Rust and GPUI with an auto-start `craterund` daemon inside a single `CrateRun` executable. Licensed under Apache-2.0 (see `LICENSE` and `NOTICE` inside each archive).
 
             ### Release packages
-            - Windows (`x86_64`): extract `CrateRun-*-windows-x86_64.zip` and double-click `CrateRun.exe`.
-            - macOS (`arm64`): open `CrateRun-*-macos-arm64.dmg` and drag `CrateRun.app` into `Applications`.
+            - Windows (`x86_64`): extract `CrateRun-*-windows-x86_64.zip` and double-click `CrateRun.exe` (companion CLI is in `cli/craterun.exe`).
+            - macOS (`arm64`): open `CrateRun-*-macos-arm64.dmg` and drag `CrateRun.app` into `Applications` (companion CLI is in `CrateRun.app/Contents/Resources/cli/craterun`).
             - Linux (`x86_64`): run `chmod +x CrateRun-*.AppImage && ./CrateRun-*.AppImage`, or extract the `.tar.gz` archive and run `./install.sh`.
 
             ### Verification and isolation boundary (FR-45, S-06)
