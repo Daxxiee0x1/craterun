@@ -778,11 +778,7 @@ impl Render for TextInput {
                 .rounded(px(3.0))
                 .bg(pal.surface_hover)
                 .border_1()
-                .border_color(if focused {
-                    pal.focus_ring
-                } else {
-                    pal.divider
-                })
+                .border_color(if focused { pal.focus_ring } else { pal.divider })
         } else {
             div()
                 .flex()

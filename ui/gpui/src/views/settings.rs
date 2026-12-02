@@ -269,7 +269,11 @@ pub fn render_settings(
     );
 
     // Section 2: System Diagnostics
-    let ok_cnt = app.doctor_checks.iter().filter(|c| c.status == "ok").count();
+    let ok_cnt = app
+        .doctor_checks
+        .iter()
+        .filter(|c| c.status == "ok")
+        .count();
     let warn_cnt = app
         .doctor_checks
         .iter()
@@ -820,13 +824,11 @@ pub fn render_settings(
                                         .flex()
                                         .items_start()
                                         .gap_2()
-                                        .child(
-                                            div().flex_shrink_0().pt(px(2.0)).child(icon_svg(
-                                                "icons/untrusted.svg",
-                                                16.0,
-                                                pal.warning,
-                                            )),
-                                        )
+                                        .child(div().flex_shrink_0().pt(px(2.0)).child(icon_svg(
+                                            "icons/untrusted.svg",
+                                            16.0,
+                                            pal.warning,
+                                        )))
                                         .child(div().flex_1().min_w_0().child(warn.clone())),
                                 )
                             })

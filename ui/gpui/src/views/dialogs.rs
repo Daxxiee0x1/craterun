@@ -319,12 +319,11 @@ fn render_import_modal(
                 .flex()
                 .items_start()
                 .gap_2()
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .pt(px(2.0))
-                        .child(icon_svg("icons/untrusted.svg", 16.0, pal.warning)),
-                )
+                .child(div().flex_shrink_0().pt(px(2.0)).child(icon_svg(
+                    "icons/untrusted.svg",
+                    16.0,
+                    pal.warning,
+                )))
                 .child(div().flex_1().min_w_0().child(tr(loc, "import.notice"))),
         )
         .child(
@@ -475,12 +474,11 @@ fn render_trust_modal(
                 .flex()
                 .items_start()
                 .gap_2()
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .pt(px(2.0))
-                        .child(icon_svg("icons/untrusted.svg", 16.0, pal.warning)),
-                )
+                .child(div().flex_shrink_0().pt(px(2.0)).child(icon_svg(
+                    "icons/untrusted.svg",
+                    16.0,
+                    pal.warning,
+                )))
                 .child(div().flex_1().min_w_0().child(if sb_available {
                     tr(loc, "trust_dialog.warning")
                 } else {
@@ -769,13 +767,17 @@ fn render_preview_modal(
                     .gap_2()
                     .text_size(px(ty.body))
                     .text_color(pal.text_secondary)
+                    .child(div().flex_shrink_0().pt(px(2.0)).child(icon_svg(
+                        "icons/info.svg",
+                        16.0,
+                        pal.sandbox,
+                    )))
                     .child(
                         div()
-                            .flex_shrink_0()
-                            .pt(px(2.0))
-                            .child(icon_svg("icons/info.svg", 16.0, pal.sandbox)),
-                    )
-                    .child(div().flex_1().min_w_0().child(tr(loc, "preview.zero_findings"))),
+                            .flex_1()
+                            .min_w_0()
+                            .child(tr(loc, "preview.zero_findings")),
+                    ),
             );
         } else {
             let mut list = div()
@@ -1335,9 +1337,11 @@ fn render_error_detail_modal(
     cx: &mut Context<CrateRunApp>,
 ) -> Div {
     let loc = app.locale;
-    let copy_payload = format!("{summary}
+    let copy_payload = format!(
+        "{summary}
 
-{detail}");
+{detail}"
+    );
 
     let body = div()
         .w_full()
@@ -1355,12 +1359,11 @@ fn render_error_detail_modal(
                 .flex()
                 .items_start()
                 .gap_2()
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .pt(px(2.0))
-                        .child(icon_svg("icons/blocked.svg", 16.0, pal.error)),
-                )
+                .child(div().flex_shrink_0().pt(px(2.0)).child(icon_svg(
+                    "icons/blocked.svg",
+                    16.0,
+                    pal.error,
+                )))
                 .child(
                     div()
                         .flex_1()

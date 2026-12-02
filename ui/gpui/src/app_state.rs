@@ -286,13 +286,22 @@ impl CrateRunApp {
         let import_name_input =
             cx.new(|cx| TextInput::new(tr(locale, "import.name_placeholder"), false, false, cx));
         let ai_endpoint_input = cx.new(|cx| {
-            TextInput::new(tr(locale, "settings.ai.endpoint_placeholder"), false, true, cx)
+            TextInput::new(
+                tr(locale, "settings.ai.endpoint_placeholder"),
+                false,
+                true,
+                cx,
+            )
         });
-        let ai_model_input = cx.new(|cx| {
-            TextInput::new(tr(locale, "settings.ai.model_placeholder"), false, true, cx)
-        });
+        let ai_model_input = cx
+            .new(|cx| TextInput::new(tr(locale, "settings.ai.model_placeholder"), false, true, cx));
         let ai_api_key_input = cx.new(|cx| {
-            TextInput::new(tr(locale, "settings.ai.api_key_placeholder"), true, true, cx)
+            TextInput::new(
+                tr(locale, "settings.ai.api_key_placeholder"),
+                true,
+                true,
+                cx,
+            )
         });
         let palette_input =
             cx.new(|cx| TextInput::new(tr(locale, "palette.placeholder"), false, false, cx));
@@ -675,12 +684,7 @@ impl CrateRunApp {
         .detach();
     }
 
-    pub fn open_error_detail(
-        &mut self,
-        summary: String,
-        detail: String,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn open_error_detail(&mut self, summary: String, detail: String, cx: &mut Context<Self>) {
         self.modal = Some(ModalKind::ErrorDetail { summary, detail });
         cx.notify();
     }
@@ -1681,13 +1685,8 @@ impl CrateRunApp {
                     if !validation.valid {
                         return Ok::<_, IpcCallError>((validation, None));
                     }
-                    let sha = write_fs_file(
-                        &pid,
-                        ".craterun.toml",
-                        &text,
-                        base_sha.as_deref(),
-                        loc,
-                    )?;
+                    let sha =
+                        write_fs_file(&pid, ".craterun.toml", &text, base_sha.as_deref(), loc)?;
                     Ok((validation, Some(sha)))
                 })
                 .await;
@@ -1839,11 +1838,7 @@ impl CrateRunApp {
         self.trigger_run_doctor_with_feedback(false, cx);
     }
 
-    pub fn trigger_run_doctor_with_feedback(
-        &mut self,
-        notify_user: bool,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn trigger_run_doctor_with_feedback(&mut self, notify_user: bool, cx: &mut Context<Self>) {
         self.loading_doctor = true;
         let loc = self.locale;
         cx.notify();

@@ -209,9 +209,8 @@ pub fn configure_background_command(_cmd: &mut Command) {}
 /// Mencari berkas eksekusi di PATH pada Windows (.exe, .cmd, .bat, .com) tanpa memakai shell.
 #[cfg(windows)]
 pub fn resolve_host_program(program: &str) -> String {
-    let has_path_or_ext = program.contains('/')
-        || program.contains('\\')
-        || Path::new(program).extension().is_some();
+    let has_path_or_ext =
+        program.contains('/') || program.contains('\\') || Path::new(program).extension().is_some();
     if has_path_or_ext {
         return program.to_string();
     }

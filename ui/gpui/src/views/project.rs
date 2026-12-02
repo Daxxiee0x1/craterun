@@ -504,7 +504,12 @@ fn render_terminal_tab(
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().child(tr(loc, "console.sensitive_warning")))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(tr(loc, "console.sensitive_warning")),
+                    )
                     .child(div().flex_shrink_0().child(secondary_button(
                         "log-copy-warn-ok",
                         "OK",
@@ -1229,12 +1234,11 @@ fn render_files_tab(
                         .flex()
                         .items_start()
                         .gap_2()
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .pt(px(2.0))
-                                .child(icon_svg("icons/untrusted.svg", 16.0, pal.warning)),
-                        )
+                        .child(div().flex_shrink_0().pt(px(2.0)).child(icon_svg(
+                            "icons/untrusted.svg",
+                            16.0,
+                            pal.warning,
+                        )))
                         .child(
                             div()
                                 .flex_1()
@@ -1348,19 +1352,15 @@ fn render_files_tab(
                                     );
                                 if active_line {
                                     row = row.child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(this.fs_line_input.clone()),
+                                        div().flex_1().min_w_0().child(this.fs_line_input.clone()),
                                     );
                                 } else {
-                                    row = row.child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .child(render_highlighted_line(file_lang, &text, pal)),
-                                    );
+                                    row =
+                                        row.child(
+                                            div().flex_1().min_w_0().overflow_hidden().child(
+                                                render_highlighted_line(file_lang, &text, pal),
+                                            ),
+                                        );
                                 }
                                 items.push(row);
                             }
@@ -1586,15 +1586,9 @@ fn render_config_tab(
                                     );
                                 } else {
                                     row = row.child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .child(render_highlighted_line(
-                                                SyntaxLang::Toml,
-                                                &text,
-                                                pal,
-                                            )),
+                                        div().flex_1().min_w_0().overflow_hidden().child(
+                                            render_highlighted_line(SyntaxLang::Toml, &text, pal),
+                                        ),
                                     );
                                 }
                                 out.push(row);
@@ -1890,12 +1884,11 @@ fn render_docs_tab(
                 .flex()
                 .items_start()
                 .gap_2()
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .pt(px(2.0))
-                        .child(icon_svg("icons/info.svg", 16.0, pal.sandbox)),
-                )
+                .child(div().flex_shrink_0().pt(px(2.0)).child(icon_svg(
+                    "icons/info.svg",
+                    16.0,
+                    pal.sandbox,
+                )))
                 .child(
                     div()
                         .flex_1()

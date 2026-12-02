@@ -278,11 +278,14 @@ fn highlight_json(line: &str, pal: Palette) -> Vec<HighlightSpan> {
             push_span(&mut out, &line[start..i], col, false);
             continue;
         }
-        if bytes[i].is_ascii_digit() || (bytes[i] == b'-' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit()) {
+        if bytes[i].is_ascii_digit()
+            || (bytes[i] == b'-' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit())
+        {
             let start = i;
             i += 1;
             while i < bytes.len()
-                && (bytes[i].is_ascii_digit() || matches!(bytes[i], b'.' | b'e' | b'E' | b'+' | b'-'))
+                && (bytes[i].is_ascii_digit()
+                    || matches!(bytes[i], b'.' | b'e' | b'E' | b'+' | b'-'))
             {
                 i += 1;
             }
@@ -349,7 +352,10 @@ fn highlight_html(line: &str, pal: Palette) -> Vec<HighlightSpan> {
     let mut i = 0;
     while i < bytes.len() {
         if line[i..].starts_with("<!--") {
-            let end = line[i..].find("-->").map(|p| i + p + 3).unwrap_or(bytes.len());
+            let end = line[i..]
+                .find("-->")
+                .map(|p| i + p + 3)
+                .unwrap_or(bytes.len());
             push_span(&mut out, &line[i..end], pal.syn_comment, false);
             i = end;
             continue;
@@ -360,7 +366,9 @@ fn highlight_html(line: &str, pal: Palette) -> Vec<HighlightSpan> {
             if i < bytes.len() && bytes[i] == b'/' {
                 i += 1;
             }
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'-' | b'!' | b':')) {
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'-' | b'!' | b':'))
+            {
                 i += 1;
             }
             push_span(&mut out, &line[start..i], pal.syn_type, false);
@@ -439,7 +447,10 @@ fn highlight_code(
             break;
         }
         if !hash_comment && line[i..].starts_with("/*") {
-            let end = line[i..].find("*/").map(|p| i + p + 2).unwrap_or(bytes.len());
+            let end = line[i..]
+                .find("*/")
+                .map(|p| i + p + 2)
+                .unwrap_or(bytes.len());
             push_span(&mut out, &line[i..end], pal.syn_comment, false);
             i = end;
             continue;
@@ -480,10 +491,7 @@ fn highlight_code(
             let word = &line[start..i];
             let is_macro = i < bytes.len() && bytes[i] == b'!';
             let is_call = i < bytes.len() && bytes[i] == b'(';
-            let is_type = word
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_uppercase());
+            let is_type = word.chars().next().is_some_and(|c| c.is_ascii_uppercase());
             if keywords.contains(&word) {
                 push_span(&mut out, word, pal.syn_keyword, false);
             } else if is_macro {
@@ -502,7 +510,25 @@ fn highlight_code(
         let next = i + ch.len_utf8();
         let col = if matches!(
             ch,
-            '(' | ')' | '{' | '}' | '[' | ']' | ';' | ',' | '.' | ':' | '=' | '+' | '-' | '*' | '/' | '<' | '>' | '&' | '|' | '!'
+            '(' | ')'
+                | '{'
+                | '}'
+                | '['
+                | ']'
+                | ';'
+                | ','
+                | '.'
+                | ':'
+                | '='
+                | '+'
+                | '-'
+                | '*'
+                | '/'
+                | '<'
+                | '>'
+                | '&'
+                | '|'
+                | '!'
         ) {
             pal.syn_punct
         } else {
@@ -522,12 +548,56 @@ const RUST_KW: &[&str] = &[
 ];
 
 const JSTS_KW: &[&str] = &[
-    "as", "async", "await", "break", "case", "catch", "class", "const", "continue", "default",
-    "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for", "from",
-    "function", "if", "implements", "import", "in", "instanceof", "interface", "let", "new",
-    "null", "of", "private", "protected", "public", "readonly", "return", "static", "super",
-    "switch", "this", "throw", "true", "try", "type", "typeof", "undefined", "var", "void",
-    "while", "yield",
+    "as",
+    "async",
+    "await",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "default",
+    "delete",
+    "do",
+    "else",
+    "enum",
+    "export",
+    "extends",
+    "false",
+    "finally",
+    "for",
+    "from",
+    "function",
+    "if",
+    "implements",
+    "import",
+    "in",
+    "instanceof",
+    "interface",
+    "let",
+    "new",
+    "null",
+    "of",
+    "private",
+    "protected",
+    "public",
+    "readonly",
+    "return",
+    "static",
+    "super",
+    "switch",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "type",
+    "typeof",
+    "undefined",
+    "var",
+    "void",
+    "while",
+    "yield",
 ];
 
 const PY_KW: &[&str] = &[
@@ -538,9 +608,34 @@ const PY_KW: &[&str] = &[
 ];
 
 const GO_KW: &[&str] = &[
-    "break", "case", "chan", "const", "continue", "default", "defer", "else", "fallthrough",
-    "false", "for", "func", "go", "goto", "if", "import", "interface", "map", "nil", "package",
-    "range", "return", "select", "struct", "switch", "true", "type", "var",
+    "break",
+    "case",
+    "chan",
+    "const",
+    "continue",
+    "default",
+    "defer",
+    "else",
+    "fallthrough",
+    "false",
+    "for",
+    "func",
+    "go",
+    "goto",
+    "if",
+    "import",
+    "interface",
+    "map",
+    "nil",
+    "package",
+    "range",
+    "return",
+    "select",
+    "struct",
+    "switch",
+    "true",
+    "type",
+    "var",
 ];
 
 const SH_KW: &[&str] = &[
@@ -566,8 +661,14 @@ mod tests {
         assert!(md[0].bold);
 
         let rs = highlight_line(SyntaxLang::Rust, "pub fn main() {}", pal);
-        assert!(rs.iter().any(|s| s.text == "pub" && s.color == pal.syn_keyword));
-        assert!(rs.iter().any(|s| s.text == "main" && s.color == pal.syn_property));
+        assert!(
+            rs.iter()
+                .any(|s| s.text == "pub" && s.color == pal.syn_keyword)
+        );
+        assert!(
+            rs.iter()
+                .any(|s| s.text == "main" && s.color == pal.syn_property)
+        );
     }
 
     #[test]
