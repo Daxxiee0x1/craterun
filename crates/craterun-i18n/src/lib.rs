@@ -295,10 +295,38 @@ const ENTRIES_ID: &[(&str, &str)] = &[
     ("shortcuts.preview", "Pratinjau run proyek aktif (Ctrl Enter)"),
     ("shortcuts.escape", "Tutup dialog atau hapus pencarian (Esc)"),
     ("shortcuts.tab", "Pindah fokus kontrol (Tab / Shift+Tab)"),
-    // Dock proses
+    // Dock proses & rincian galat
     ("dock.idle", "Tidak ada proses proyek yang sedang berjalan."),
     ("dock.running", "Berjalan"),
     ("dock.open_log", "Buka log"),
+    ("toast.details", "Rincian"),
+    ("error_detail.title", "Rincian teknis galat"),
+    ("error_detail.summary_label", "Ringkasan"),
+    ("error_detail.detail_label", "Rincian teknis"),
+    ("error_detail.copy_btn", "Salin rincian"),
+    ("error_detail.copied", "Rincian teknis disalin ke clipboard."),
+    // Editor inline & format
+    ("files.format_btn", "Rapikan"),
+    ("files.formatted", "Format berkas dirapikan."),
+    ("files.inline_hint", "Klik baris mana saja untuk mengedit langsung. Enter untuk baris baru, panah Atas/Bawah untuk berpindah baris."),
+    // Umpan balik doctor & konfigurasi AI
+    ("settings.doctor.running", "Memeriksa..."),
+    ("settings.doctor.done", "Pemeriksaan sistem selesai"),
+    ("settings.doctor.last_run", "Terakhir diperiksa"),
+    ("settings.ai.config_title", "Konfigurasi endpoint dan API key"),
+    ("settings.ai.protocol", "Protokol API"),
+    ("settings.ai.endpoint_label", "URL Endpoint"),
+    ("settings.ai.endpoint_placeholder", "https://api.openai.com/v1 atau http://localhost:11434/v1"),
+    ("settings.ai.model_label", "Nama model"),
+    ("settings.ai.model_placeholder", "gpt-4o-mini, claude-sonnet-4-5, dll."),
+    ("settings.ai.api_key_label", "API key"),
+    ("settings.ai.api_key_placeholder", "Masukkan API key baru (disamarkan, disimpan di keychain)"),
+    ("settings.ai.key_saved", "API key tersimpan di keychain"),
+    ("settings.ai.key_empty", "Belum ada API key tersimpan"),
+    ("settings.ai.clear_key", "Hapus API key"),
+    ("settings.ai.save_btn", "Simpan konfigurasi AI"),
+    ("settings.ai.saved", "Konfigurasi AI berhasil disimpan."),
+    ("settings.ai.key_cleared", "API key dihapus dari keychain."),
 ];
 
 const ENTRIES_EN: &[(&str, &str)] = &[
@@ -592,10 +620,38 @@ const ENTRIES_EN: &[(&str, &str)] = &[
     ("shortcuts.preview", "Preview run for active project (Ctrl Enter)"),
     ("shortcuts.escape", "Close dialog or clear search (Esc)"),
     ("shortcuts.tab", "Move focus between controls (Tab / Shift+Tab)"),
-    // Process dock
+    // Process dock & error details
     ("dock.idle", "No active project process running."),
     ("dock.running", "Running"),
     ("dock.open_log", "Open logs"),
+    ("toast.details", "Details"),
+    ("error_detail.title", "Technical error details"),
+    ("error_detail.summary_label", "Summary"),
+    ("error_detail.detail_label", "Technical detail"),
+    ("error_detail.copy_btn", "Copy details"),
+    ("error_detail.copied", "Technical details copied to clipboard."),
+    // Inline editor & formatting
+    ("files.format_btn", "Format"),
+    ("files.formatted", "File formatting applied."),
+    ("files.inline_hint", "Click any line to edit inline. Press Enter for a new line, Up/Down arrows to switch lines."),
+    // Doctor feedback & AI configuration
+    ("settings.doctor.running", "Checking..."),
+    ("settings.doctor.done", "System diagnostics complete"),
+    ("settings.doctor.last_run", "Last checked"),
+    ("settings.ai.config_title", "Endpoint and API key configuration"),
+    ("settings.ai.protocol", "API protocol"),
+    ("settings.ai.endpoint_label", "Endpoint URL"),
+    ("settings.ai.endpoint_placeholder", "https://api.openai.com/v1 or http://localhost:11434/v1"),
+    ("settings.ai.model_label", "Model name"),
+    ("settings.ai.model_placeholder", "gpt-4o-mini, claude-sonnet-4-5, etc."),
+    ("settings.ai.api_key_label", "API key"),
+    ("settings.ai.api_key_placeholder", "Enter new API key (masked, stored in keychain)"),
+    ("settings.ai.key_saved", "API key stored in keychain"),
+    ("settings.ai.key_empty", "No API key stored yet"),
+    ("settings.ai.clear_key", "Clear API key"),
+    ("settings.ai.save_btn", "Save AI configuration"),
+    ("settings.ai.saved", "AI configuration saved."),
+    ("settings.ai.key_cleared", "API key cleared from keychain."),
 ];
 
 pub fn t(locale: Locale, key: &str) -> Option<&'static str> {

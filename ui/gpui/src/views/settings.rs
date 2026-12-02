@@ -4,7 +4,7 @@ use gpui::{Context, Div, FontWeight, Stateful, div, prelude::*, px};
 
 use crate::app_state::{ConfirmAction, CrateRunApp, ModalKind};
 use crate::assets::icon_svg;
-use crate::components::ui::{danger_button, secondary_button};
+use crate::components::ui::{danger_button, primary_button, secondary_button};
 use crate::theme::{Palette, TextScale, ThemeMode, TypeScale};
 
 pub fn render_settings(
@@ -268,7 +268,23 @@ pub fn render_settings(
             ),
     );
 
-    // Section 2: System Diagnostics (`doctor.run`, FR-50)
+    // Section 2: System Diagnostics
+    let ok_cnt = app
+        .doctor_checks
+        .iter()
+        .filter(|c| c.status == "ok")
+        .count();
+    let warn_cnt = app
+        .doctor_checks
+        .iter()
+        .filter(|c| c.status == "warning")
+        .count();
+    let err_cnt = app
+        .doctor_checks
+        .iter()
+        .filter(|c| c.status == "error")
+        .count();
+
     let mut doctor_list = div().flex().flex_col();
     for check in &app.doctor_checks {
         let (icon, color) = match check.status.as_str() {
@@ -277,8 +293,28 @@ pub fn render_settings(
             "error" => ("icons/blocked.svg", pal.error),
             _ => ("icons/info.svg", pal.sandbox),
         };
+        let label = match (loc, check.id.as_str()) {
+            (Locale::Id, "sandbox_engine") => "Mesin sandbox",
+            (Locale::En, "sandbox_engine") => "Sandbox engine",
+            (Locale::Id, "mise") => "Runtime mise",
+            (Locale::En, "mise") => "mise runtime",
+            (_, "git") => "Git",
+            (Locale::Id, "isolation_level") => "Tingkat isolasi",
+            (Locale::En, "isolation_level") => "Isolation level",
+            (_, other) => other,
+        };
+        let status_label = match (loc, check.status.as_str()) {
+            (_, "ok") => "OK",
+            (Locale::Id, "warning") => "Peringatan",
+            (Locale::En, "warning") => "Warning",
+            (Locale::Id, "error") => "Galat",
+            (Locale::En, "error") => "Error",
+            (_, "info") => "Info",
+            (_, other) => other,
+        };
         doctor_list = doctor_list.child(
             div()
+                .w_full()
                 .px_5()
                 .py_3()
                 .border_t_1()
@@ -286,19 +322,38 @@ pub fn render_settings(
                 .flex()
                 .items_start()
                 .gap_3()
-                .child(icon_svg(icon, 16.0, color))
                 .child(
                     div()
+                        .flex_shrink_0()
+                        .pt(px(2.0))
+                        .child(icon_svg(icon, 16.0, color)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap_1()
                         .child(
                             div()
-                                .font_family("IBM Plex Mono")
-                                .text_size(px(ty.body))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(pal.text_primary)
-                                .child(format!("{} [{}]", check.id, check.status)),
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_size(px(ty.body))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(pal.text_primary)
+                                        .child(label.to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .font_family("IBM Plex Mono")
+                                        .text_size(px(ty.meta))
+                                        .text_color(color)
+                                        .child(format!("[{status_label}]")),
+                                ),
                         )
                         .child(
                             div()
@@ -337,6 +392,8 @@ pub fn render_settings(
                     .flex_wrap()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap_1()
@@ -352,21 +409,45 @@ pub fn render_settings(
                                     .text_size(px(ty.meta))
                                     .text_color(pal.text_secondary)
                                     .child(tr(loc, "settings.doctor.desc")),
-                            ),
+                            )
+                            .when_some(app.doctor_last_run.as_ref(), |el, ts| {
+                                let summary = match loc {
+                                    Locale::Id => format!(
+                                        "{}: {ts} UTC · {ok_cnt} ok · {warn_cnt} peringatan · {err_cnt} galat",
+                                        tr(loc, "settings.doctor.last_run")
+                                    ),
+                                    Locale::En => format!(
+                                        "{}: {ts} UTC · {ok_cnt} ok · {warn_cnt} warning · {err_cnt} error",
+                                        tr(loc, "settings.doctor.last_run")
+                                    ),
+                                };
+                                el.child(
+                                    div()
+                                        .font_family("IBM Plex Mono")
+                                        .text_size(px(ty.meta))
+                                        .text_color(pal.sandbox)
+                                        .child(summary),
+                                )
+                            }),
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .flex()
                             .gap_2()
                             .child(secondary_button(
                                 "doctor-run-btn",
-                                tr(loc, "settings.doctor.run_btn"),
+                                if app.loading_doctor {
+                                    tr(loc, "settings.doctor.running")
+                                } else {
+                                    tr(loc, "settings.doctor.run_btn")
+                                },
                                 app.loading_doctor,
                                 false,
                                 pal,
                                 ty,
                                 cx.listener(|this, _, _, cx| {
-                                    this.trigger_run_doctor(cx);
+                                    this.trigger_run_doctor_with_feedback(true, cx);
                                 }),
                             ))
                             .child(secondary_button(
@@ -596,6 +677,207 @@ pub fn render_settings(
                         cx.notify();
                     }),
                 ))
+                .when(app.adv_ai_enabled, |ai_el| {
+                    let is_openai = app.ai_protocol != "anthropic_compatible";
+                    ai_el.child(
+                        div()
+                            .w_full()
+                            .px_5()
+                            .py_4()
+                            .border_t_1()
+                            .border_color(pal.divider)
+                            .bg(pal.bg)
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_3()
+                                    .flex_wrap()
+                                    .child(
+                                        div()
+                                            .text_size(px(ty.body))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .child(tr(loc, "settings.ai.config_title")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(ty.meta))
+                                            .text_color(if app.ai_has_api_key {
+                                                pal.trusted
+                                            } else {
+                                                pal.text_muted
+                                            })
+                                            .child(if app.ai_has_api_key {
+                                                tr(loc, "settings.ai.key_saved")
+                                            } else {
+                                                tr(loc, "settings.ai.key_empty")
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_3()
+                                    .flex_wrap()
+                                    .child(
+                                        div()
+                                            .text_size(px(ty.meta))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_secondary)
+                                            .child(tr(loc, "settings.ai.protocol")),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .gap_2()
+                                            .child(secondary_button(
+                                                "ai-proto-openai",
+                                                "OpenAI-compatible",
+                                                is_openai,
+                                                true,
+                                                pal,
+                                                ty,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.ai_protocol =
+                                                        "openai_compatible".to_string();
+                                                    cx.notify();
+                                                }),
+                                            ))
+                                            .child(secondary_button(
+                                                "ai-proto-anthropic",
+                                                "Anthropic-compatible",
+                                                !is_openai,
+                                                true,
+                                                pal,
+                                                ty,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.ai_protocol =
+                                                        "anthropic_compatible".to_string();
+                                                    cx.notify();
+                                                }),
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_size(px(ty.meta))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_secondary)
+                                            .child(tr(loc, "settings.ai.endpoint_label")),
+                                    )
+                                    .child(div().w_full().child(app.ai_endpoint_input.clone())),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_size(px(ty.meta))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_secondary)
+                                            .child(tr(loc, "settings.ai.model_label")),
+                                    )
+                                    .child(div().w_full().child(app.ai_model_input.clone())),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_size(px(ty.meta))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_secondary)
+                                            .child(tr(loc, "settings.ai.api_key_label")),
+                                    )
+                                    .child(div().w_full().child(app.ai_api_key_input.clone())),
+                            )
+                            .when_some(app.ai_url_warning.as_ref(), |w_el, warn| {
+                                w_el.child(
+                                    div()
+                                        .w_full()
+                                        .p_3()
+                                        .rounded(px(8.0))
+                                        .border_1()
+                                        .border_color(pal.warning_border)
+                                        .bg(pal.warning_bg)
+                                        .text_color(pal.warning)
+                                        .text_size(px(ty.meta))
+                                        .flex()
+                                        .items_start()
+                                        .gap_2()
+                                        .child(div().flex_shrink_0().pt(px(2.0)).child(icon_svg(
+                                            "icons/untrusted.svg",
+                                            16.0,
+                                            pal.warning,
+                                        )))
+                                        .child(div().flex_1().min_w_0().child(warn.clone())),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_3()
+                                    .flex_wrap()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(px(ty.meta))
+                                            .text_color(pal.text_muted)
+                                            .child(tr(loc, "disclaimer.ai")),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .gap_2()
+                                            .when(app.ai_has_api_key, |btn_el| {
+                                                btn_el.child(danger_button(
+                                                    "ai-clear-key-btn",
+                                                    tr(loc, "settings.ai.clear_key"),
+                                                    true,
+                                                    pal,
+                                                    ty,
+                                                    cx.listener(|this, _, _, cx| {
+                                                        this.trigger_save_ai_config(true, cx);
+                                                    }),
+                                                ))
+                                            })
+                                            .child(primary_button(
+                                                "ai-save-cfg-btn",
+                                                tr(loc, "settings.ai.save_btn"),
+                                                false,
+                                                pal,
+                                                ty,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.trigger_save_ai_config(false, cx);
+                                                }),
+                                            )),
+                                    ),
+                            ),
+                    )
+                })
             }),
     )
 }

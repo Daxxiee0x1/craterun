@@ -695,6 +695,75 @@ pub fn check_updates(locale: Locale) -> Result<UpdateCheckPayload, IpcCallError>
     })
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct AiConfigPayload {
+    pub protocol: String,
+    pub base_url: String,
+    pub model: String,
+    pub has_api_key: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct AiConfigSaveResult {
+    pub has_api_key: bool,
+    pub warning: Option<String>,
+}
+
+pub fn get_ai_config(locale: Locale) -> Result<AiConfigPayload, IpcCallError> {
+    let v = call_daemon_blocking("ai.config.get", json!({}), locale)?;
+    Ok(AiConfigPayload {
+        protocol: v
+            .get("protocol")
+            .and_then(Value::as_str)
+            .unwrap_or("openai_compatible")
+            .to_string(),
+        base_url: v
+            .get("base_url")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        model: v
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        has_api_key: v
+            .get("has_api_key")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+pub fn save_ai_config(
+    protocol: &str,
+    base_url: &str,
+    model: &str,
+    api_key: Option<&str>,
+    clear_api_key: bool,
+    locale: Locale,
+) -> Result<AiConfigSaveResult, IpcCallError> {
+    let mut params = json!({
+        "protocol": protocol,
+        "base_url": base_url,
+        "model": model,
+        "clear_api_key": clear_api_key,
+    });
+    if let Some(key) = api_key {
+        params["api_key"] = json!(key);
+    }
+    let v = call_daemon_blocking("ai.config.set", params, locale)?;
+    Ok(AiConfigSaveResult {
+        has_api_key: v
+            .get("has_api_key")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        warning: v
+            .get("warning")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+    })
+}
+
 pub fn shutdown_daemon(locale: Locale) -> Result<(), IpcCallError> {
     call_daemon_blocking("daemon.shutdown", json!({}), locale)?;
     Ok(())

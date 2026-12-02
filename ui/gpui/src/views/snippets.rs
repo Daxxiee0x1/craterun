@@ -3,6 +3,7 @@ use gpui::{Context, Div, FontWeight, div, prelude::*, px};
 
 use crate::app_state::CrateRunApp;
 use crate::components::ui::{primary_button, secondary_button, trust_badge};
+use crate::syntax::{detect_language, render_highlighted_line};
 use crate::theme::{Palette, TypeScale};
 
 pub fn render_snippets(
@@ -276,8 +277,9 @@ pub fn render_snippets(
                     )
                     .child(trust_badge(detail.snippet.trust_level, false, loc, pal, ty)),
             )
-            .child(
-                div()
+            .child({
+                let lang = detect_language(&detail.snippet.language);
+                let mut code_box = div()
                     .id("snippet-body-scroll")
                     .flex_1()
                     .overflow_y_scroll()
@@ -288,9 +290,33 @@ pub fn render_snippets(
                     .bg(pal.bg)
                     .font_family("IBM Plex Mono")
                     .text_size(px(ty.meta))
-                    .text_color(pal.text_primary)
-                    .child(detail.body.clone()),
-            )
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0));
+                for (ln_ix, ln) in detail.body.lines().enumerate() {
+                    code_box = code_box.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .w(px(32.0))
+                                    .flex_shrink_0()
+                                    .text_color(pal.text_muted)
+                                    .child(format!("{:>3}", ln_ix + 1)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(render_highlighted_line(lang, ln, pal)),
+                            ),
+                    );
+                }
+                code_box
+            })
     } else {
         div()
             .flex_1()
