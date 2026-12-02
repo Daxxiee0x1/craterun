@@ -448,12 +448,12 @@ impl DaemonState {
                     .as_deref()
                     .and_then(|s| serde_json::from_str(s).ok())
                     .unwrap_or_else(|| json!({}));
-                let protocol = parsed
-                    .get("protocol")
-                    .and_then(Value::as_str)
-                    .unwrap_or("openai_compatible");
-                let base_url = parsed.get("base_url").and_then(Value::as_str).unwrap_or("");
-                let model = parsed.get("model").and_then(Value::as_str).unwrap_or("");
+                let protocol = match opt_str(&parsed, "protocol") {
+                    "" => "openai_compatible",
+                    other => other,
+                };
+                let base_url = opt_str(&parsed, "base_url");
+                let model = opt_str(&parsed, "model");
                 let has_api_key = self.keychain.get_for_injection(AI_KEY_ACCT)?.is_some();
                 Ok(json!({
                     "protocol": protocol,
@@ -464,17 +464,17 @@ impl DaemonState {
             }
             "ai.config.set" => {
                 const AI_KEY_ACCT: &str = "craterun/ai/api_key";
-                let protocol = params
-                    .get("protocol")
-                    .and_then(Value::as_str)
-                    .unwrap_or("openai_compatible");
+                let protocol = match opt_str(&params, "protocol") {
+                    "" => "openai_compatible",
+                    other => other,
+                };
                 if !matches!(protocol, "openai_compatible" | "anthropic_compatible") {
                     return Err(CrateRunError::Validation(
                         "protokol AI harus openai_compatible atau anthropic_compatible".into(),
                     ));
                 }
-                let base_url = params.get("base_url").and_then(Value::as_str).unwrap_or("").trim();
-                let model = params.get("model").and_then(Value::as_str).unwrap_or("").trim();
+                let base_url = opt_str(&params, "base_url").trim();
+                let model = opt_str(&params, "model").trim();
                 let warning = validate_ai_base_url(base_url)?;
                 let clear_key = params
                     .get("clear_api_key")
@@ -482,8 +482,8 @@ impl DaemonState {
                     .unwrap_or(false);
                 if clear_key {
                     self.keychain.delete(AI_KEY_ACCT)?;
-                } else if let Some(api_key) = params.get("api_key").and_then(Value::as_str) {
-                    let trimmed_key = api_key.trim();
+                } else {
+                    let trimmed_key = opt_str(&params, "api_key").trim();
                     if !trimmed_key.is_empty() {
                         self.keychain.set(AI_KEY_ACCT, trimmed_key)?;
                     }
@@ -701,6 +701,10 @@ fn load_or_detect_config(root: &Path) -> Result<craterun_core::RunConfig, CrateR
             )
         })
     }
+}
+
+fn opt_str<'a>(params: &'a Value, key: &str) -> &'a str {
+    params.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
 fn req_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, CrateRunError> {
