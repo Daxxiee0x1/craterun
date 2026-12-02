@@ -345,7 +345,7 @@ pub fn render_settings(
                                         .text_size(px(ty.body))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_primary)
-                                        .child(label),
+                                        .child(label.to_string()),
                                 )
                                 .child(
                                     div()
