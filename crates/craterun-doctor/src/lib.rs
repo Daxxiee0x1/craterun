@@ -42,11 +42,13 @@ pub fn run_doctor() -> Vec<DoctorCheck> {
         fix: if mise.is_some() {
             "Tidak diperlukan tindakan.".into()
         } else {
-            "Pasang mise (https://mise.jdx.dev) untuk environment proyek Tepercaya (FR-44).".into()
+            "Pasang mise (https://mise.jdx.dev) untuk environment proyek Tepercaya.".into()
         },
     });
 
-    let git_ver = Command::new("git")
+    let mut git_cmd = Command::new("git");
+    craterun_os::configure_background_command(&mut git_cmd);
+    let git_ver = git_cmd
         .arg("--version")
         .output()
         .ok()
@@ -80,8 +82,7 @@ pub fn run_doctor() -> Vec<DoctorCheck> {
 }
 
 pub fn format_redacted_report(checks: &[DoctorCheck]) -> String {
-    let mut lines =
-        vec!["CrateRun Doctor Report (path dan nama pengguna disamarkan, FR-50)".to_string()];
+    let mut lines = vec!["CrateRun Doctor Report (path dan nama pengguna disamarkan)".to_string()];
     for c in checks {
         lines.push(format!(
             "- [{}] {}: {} | saran: {}",

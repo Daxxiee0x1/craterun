@@ -231,7 +231,7 @@ fn render_import_modal(
                         .text_color(pal.text_primary)
                         .child(tr(loc, "import.url_label")),
                 )
-                .child(app.import_url_input.clone()),
+                .child(div().w_full().child(app.import_url_input.clone())),
         )
         .child(
             div()
@@ -245,7 +245,7 @@ fn render_import_modal(
                         .text_color(pal.text_primary)
                         .child(tr(loc, "import.name_label")),
                 )
-                .child(app.import_name_input.clone()),
+                .child(div().w_full().child(app.import_name_input.clone())),
         )
         .child(checks_col)
         .when_some(preview.clone_argv_preview.clone(), |el, cmd| {
@@ -1151,7 +1151,7 @@ fn render_palette_modal(
         .flex()
         .flex_col()
         .gap_3()
-        .child(app.palette_input.clone())
+        .child(div().w_full().child(app.palette_input.clone()))
         .child(list);
 
     modal_frame(

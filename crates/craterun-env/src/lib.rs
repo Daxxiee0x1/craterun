@@ -28,9 +28,21 @@ pub trait RuntimeEnvManager: Send + Sync {
 #[derive(Debug, Default, Clone)]
 pub struct MiseManager;
 
+#[cfg(windows)]
+fn configure_background_command(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn configure_background_command(_cmd: &mut Command) {}
+
 impl RuntimeEnvManager for MiseManager {
     fn probe_mise(&self) -> Option<String> {
-        let out = Command::new("mise").arg("--version").output().ok()?;
+        let mut cmd = Command::new("mise");
+        configure_background_command(&mut cmd);
+        let out = cmd.arg("--version").output().ok()?;
         if out.status.success() {
             Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
         } else {

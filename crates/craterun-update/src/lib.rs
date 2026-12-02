@@ -23,7 +23,7 @@ pub fn check_for_updates(
             current: current_version.to_string(),
             latest: None,
             release_url: None,
-            note: "Pemeriksaan pembaruan dimatikan; tidak ada permintaan jaringan dikirim (FR-48)."
+            note: "Pemeriksaan pembaruan dimatikan; tidak ada permintaan jaringan yang dikirim."
                 .into(),
         });
     }

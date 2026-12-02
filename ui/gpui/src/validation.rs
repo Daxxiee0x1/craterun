@@ -341,7 +341,7 @@ fn split_web_tree_ref(path: &str) -> (&str, Option<&str>) {
 /// Formats a redacted doctor report removing personal paths and usernames (FR-50).
 pub fn format_redacted_doctor_report(checks: &[DoctorCheck]) -> String {
     let mut lines =
-        vec!["CrateRun Doctor Report (personal paths and username redacted, FR-50)".to_string()];
+        vec!["CrateRun Doctor Report (personal paths and username redacted)".to_string()];
     for c in checks {
         lines.push(format!(
             "- [{}] {}: {} | fix: {}",

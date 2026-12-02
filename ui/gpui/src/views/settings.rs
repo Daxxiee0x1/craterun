@@ -47,6 +47,7 @@ pub fn render_settings(
     // Section 1: Appearance & Accessibility
     scroll = scroll.child(
         div()
+            .w_full()
             .max_w(px(860.0))
             .rounded(px(8.0))
             .border_1()
@@ -317,6 +318,7 @@ pub fn render_settings(
 
     scroll = scroll.child(
         div()
+            .w_full()
             .max_w(px(860.0))
             .rounded(px(8.0))
             .border_1()
@@ -386,6 +388,7 @@ pub fn render_settings(
     // Section 3: Optional Update Check (off by default, FR-48) + Daemon Shutdown (FR-37)
     scroll = scroll.child(
         div()
+            .w_full()
             .max_w(px(860.0))
             .rounded(px(8.0))
             .border_1()
@@ -500,6 +503,7 @@ pub fn render_settings(
     // Section 4: Advanced P2 settings (collapsed and off by default, UX-05)
     scroll.child(
         div()
+            .w_full()
             .max_w(px(860.0))
             .rounded(px(8.0))
             .border_1()

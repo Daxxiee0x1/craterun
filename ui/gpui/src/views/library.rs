@@ -101,6 +101,7 @@ pub fn render_library(
     // Search input + filter tabs
     page = page.child(
         div()
+            .w_full()
             .flex()
             .items_center()
             .justify_between()
@@ -109,8 +110,8 @@ pub fn render_library(
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(240.0))
-                    .max_w(px(460.0))
+                    .min_w(px(360.0))
+                    .max_w(px(640.0))
                     .child(app.library_search_input.clone()),
             )
             .child(
