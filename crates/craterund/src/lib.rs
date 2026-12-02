@@ -438,6 +438,88 @@ impl DaemonState {
                 store.set_setting(key, &json_str)?;
                 Ok(json!({ "ok": true }))
             }
+            "ai.config.get" => {
+                let raw = {
+                    let store = self.lock_store()?;
+                    store.get_setting("ai.config")?
+                };
+                let parsed: Value = raw
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str(s).ok())
+                    .unwrap_or_else(|| json!({}));
+                let protocol = parsed
+                    .get("protocol")
+                    .and_then(Value::as_str)
+                    .unwrap_or("openai_compatible");
+                let base_url = parsed
+                    .get("base_url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let model = parsed.get("model").and_then(Value::as_str).unwrap_or("");
+                let has_api_key = self
+                    .keychain
+                    .get_for_injection("craterun/ai/api_key")?
+                    .is_some();
+                Ok(json!({
+                    "protocol": protocol,
+                    "base_url": base_url,
+                    "model": model,
+                    "has_api_key": has_api_key,
+                }))
+            }
+            "ai.config.set" => {
+                let protocol = params
+                    .get("protocol")
+                    .and_then(Value::as_str)
+                    .unwrap_or("openai_compatible");
+                if !matches!(protocol, "openai_compatible" | "anthropic_compatible") {
+                    return Err(CrateRunError::Validation(
+                        "protokol AI harus openai_compatible atau anthropic_compatible".into(),
+                    ));
+                }
+                let base_url = params
+                    .get("base_url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let model = params
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let warning = validate_ai_base_url(base_url)?;
+                let clear_key = params
+                    .get("clear_api_key")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if clear_key {
+                    self.keychain.delete("craterun/ai/api_key")?;
+                } else if let Some(api_key) = params.get("api_key").and_then(Value::as_str) {
+                    let trimmed_key = api_key.trim();
+                    if !trimmed_key.is_empty() {
+                        self.keychain.set("craterun/ai/api_key", trimmed_key)?;
+                    }
+                }
+                let cfg_json = serde_json::to_string(&json!({
+                    "protocol": protocol,
+                    "base_url": base_url,
+                    "model": model,
+                }))
+                .map_err(internal_err)?;
+                {
+                    let store = self.lock_store()?;
+                    store.set_setting("ai.config", &cfg_json)?;
+                }
+                let has_api_key = self
+                    .keychain
+                    .get_for_injection("craterun/ai/api_key")?
+                    .is_some();
+                Ok(json!({
+                    "ok": true,
+                    "has_api_key": has_api_key,
+                    "warning": warning,
+                }))
+            }
             "os.openInEditor" => {
                 let pid = req_str(&params, "project_id")?;
                 let path = req_str(&params, "path")?;
@@ -641,6 +723,29 @@ fn req_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, CrateRunError> {
         .get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| CrateRunError::Validation(format!("parameter '{key}' wajib berupa string")))
+}
+
+fn validate_ai_base_url(base_url: &str) -> Result<Option<String>, CrateRunError> {
+    if base_url.is_empty() {
+        return Ok(None);
+    }
+    let lower = base_url.to_ascii_lowercase();
+    if lower.starts_with("https://") {
+        return Ok(None);
+    }
+    if let Some(rest) = lower.strip_prefix("http://") {
+        let host = rest.split('/').next().unwrap_or("");
+        let host_only = host.split(':').next().unwrap_or(host);
+        if host_only == "localhost" || host_only == "127.0.0.1" {
+            return Ok(None);
+        }
+        return Ok(Some(
+            "Peringatan: endpoint http:// ke alamat non-localhost tidak terenkripsi.".into(),
+        ));
+    }
+    Err(CrateRunError::Validation(
+        "URL endpoint AI harus diawali https:// atau http://".into(),
+    ))
 }
 
 fn internal_err<E: std::fmt::Display>(e: E) -> CrateRunError {

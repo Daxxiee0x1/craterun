@@ -90,6 +90,13 @@ pub struct Palette {
     pub error_border: Rgba,
     pub focus_ring: Rgba,
     pub backdrop: Rgba,
+    pub syn_keyword: Rgba,
+    pub syn_string: Rgba,
+    pub syn_comment: Rgba,
+    pub syn_number: Rgba,
+    pub syn_type: Rgba,
+    pub syn_property: Rgba,
+    pub syn_punct: Rgba,
 }
 
 impl Palette {
@@ -120,6 +127,13 @@ impl Palette {
                 error_border: rgb(0x6F3331),
                 focus_ring: rgb(0x6CC4FF),
                 backdrop: rgba(0x000000B8),
+                syn_keyword: rgb(0xC490FF),
+                syn_string: rgb(0x62D394),
+                syn_comment: rgb(0x8A8A98),
+                syn_number: rgb(0xF0B254),
+                syn_type: rgb(0x6CC4FF),
+                syn_property: rgb(0x5BD9E6),
+                syn_punct: rgb(0xA4A4AE),
             },
             ThemeMode::Light => Self {
                 bg: rgb(0xF6F6F8),
@@ -146,6 +160,13 @@ impl Palette {
                 error_border: rgb(0xD99895),
                 focus_ring: rgb(0x0A5C99),
                 backdrop: rgba(0x17171A88),
+                syn_keyword: rgb(0x7B21C8),
+                syn_string: rgb(0x176E3D),
+                syn_comment: rgb(0x5D5D6B),
+                syn_number: rgb(0x8F4900),
+                syn_type: rgb(0x0A5C99),
+                syn_property: rgb(0x0D6273),
+                syn_punct: rgb(0x50505A),
             },
         }
     }
@@ -186,6 +207,18 @@ mod tests {
             assert!(contrast_ratio(p.warning, p.warning_bg) >= 4.5);
             assert!(contrast_ratio(p.sandbox, p.sandbox_bg) >= 4.5);
             assert!(contrast_ratio(p.error, p.error_bg) >= 4.5);
+            for syn in [
+                p.syn_keyword,
+                p.syn_string,
+                p.syn_comment,
+                p.syn_number,
+                p.syn_type,
+                p.syn_property,
+                p.syn_punct,
+            ] {
+                assert!(contrast_ratio(syn, p.bg) >= 4.5);
+                assert!(contrast_ratio(syn, p.surface_hover) >= 4.5);
+            }
         }
     }
 }

@@ -206,6 +206,32 @@ pub fn configure_background_command(cmd: &mut Command) {
 #[cfg(not(windows))]
 pub fn configure_background_command(_cmd: &mut Command) {}
 
+/// Mencari berkas eksekusi di PATH pada Windows (.exe, .cmd, .bat, .com) tanpa memakai shell.
+#[cfg(windows)]
+pub fn resolve_host_program(program: &str) -> String {
+    if program.contains('/') || program.contains('\\') || Path::new(program).extension().is_some() {
+        return program.to_string();
+    }
+    let Some(path_var) = env::var_os("PATH") else {
+        return program.to_string();
+    };
+    let exts = ["exe", "cmd", "bat", "com"];
+    for dir in env::split_paths(&path_var) {
+        for ext in exts {
+            let candidate = dir.join(format!("{program}.{ext}"));
+            if candidate.is_file() {
+                return candidate.to_string_lossy().to_string();
+            }
+        }
+    }
+    program.to_string()
+}
+
+#[cfg(not(windows))]
+pub fn resolve_host_program(program: &str) -> String {
+    program.to_string()
+}
+
 /// Mendeteksi argumen awal interpreter Python yang benar-benar bisa dieksekusi per OS.
 /// Di Windows menghindari alias Microsoft Store `python3.exe` (exit code 49) dengan memilih `python` atau `py -3`.
 pub fn detect_python_argv() -> Vec<String> {

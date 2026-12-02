@@ -1,6 +1,6 @@
 use craterun_core::{DefaultMode, FindingSeverity, IsolationLevel, Locale, TrustLevel};
 use craterun_i18n::tr;
-use gpui::{Context, Div, FontWeight, SharedString, Stateful, div, prelude::*, px};
+use gpui::{ClipboardItem, Context, Div, FontWeight, SharedString, Stateful, div, prelude::*, px};
 
 use crate::app_state::{ConfirmAction, CrateRunApp, ModalKind, TrustDialogChoice};
 use crate::assets::icon_svg;
@@ -47,6 +47,9 @@ pub fn render_modal_overlay(
         }
         ModalKind::Shortcuts => render_shortcuts_modal(app, pal, ty, cx),
         ModalKind::Confirm(action) => render_confirm_modal(app, action, pal, ty, cx),
+        ModalKind::ErrorDetail { summary, detail } => {
+            render_error_detail_modal(app, summary, detail, pal, ty, cx)
+        }
     };
 
     Some(
@@ -108,6 +111,8 @@ fn modal_frame(
                 .gap_4()
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap_1()
@@ -130,6 +135,7 @@ fn modal_frame(
                 .child(
                     div()
                         .id("modal-close-x")
+                        .flex_shrink_0()
                         .size(px(34.0))
                         .rounded(px(8.0))
                         .border_1()
@@ -202,7 +208,7 @@ fn render_import_modal(
                 } else {
                     pal.text_secondary
                 })
-                .child(icon_svg(
+                .child(div().flex_shrink_0().child(icon_svg(
                     if chk.passed {
                         "icons/check.svg"
                     } else {
@@ -210,8 +216,8 @@ fn render_import_modal(
                     },
                     14.0,
                     color,
-                ))
-                .child(tr(loc, chk.key)),
+                )))
+                .child(div().flex_1().min_w_0().child(tr(loc, chk.key))),
         );
     }
 
@@ -302,6 +308,7 @@ fn render_import_modal(
         })
         .child(
             div()
+                .w_full()
                 .p_3()
                 .rounded(px(8.0))
                 .border_1()
@@ -312,8 +319,13 @@ fn render_import_modal(
                 .flex()
                 .items_start()
                 .gap_2()
-                .child(icon_svg("icons/untrusted.svg", 16.0, pal.warning))
-                .child(tr(loc, "import.notice")),
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .pt(px(2.0))
+                        .child(icon_svg("icons/untrusted.svg", 16.0, pal.warning)),
+                )
+                .child(div().flex_1().min_w_0().child(tr(loc, "import.notice"))),
         )
         .child(
             div()
@@ -391,12 +403,20 @@ fn render_trust_modal(
             .border_1()
             .border_color(if selected { accent } else { pal.border_control })
             .bg(if selected { accent_bg } else { pal.bg })
+            .w_full()
             .flex()
             .items_start()
             .gap_3()
-            .child(icon_svg(icon, 18.0, accent))
             .child(
                 div()
+                    .flex_shrink_0()
+                    .pt(px(2.0))
+                    .child(icon_svg(icon, 18.0, accent)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -444,6 +464,7 @@ fn render_trust_modal(
         .gap_3()
         .child(
             div()
+                .w_full()
                 .p_3()
                 .rounded(px(8.0))
                 .border_1()
@@ -454,12 +475,17 @@ fn render_trust_modal(
                 .flex()
                 .items_start()
                 .gap_2()
-                .child(icon_svg("icons/untrusted.svg", 16.0, pal.warning))
-                .child(if sb_available {
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .pt(px(2.0))
+                        .child(icon_svg("icons/untrusted.svg", 16.0, pal.warning)),
+                )
+                .child(div().flex_1().min_w_0().child(if sb_available {
                     tr(loc, "trust_dialog.warning")
                 } else {
                     tr(loc, "sandbox.status.readonly_only")
-                }),
+                })),
         )
         .child(option_card(
             "trust-opt-sandbox",
@@ -732,6 +758,7 @@ fn render_preview_modal(
         if total_findings == 0 {
             findings_section = findings_section.child(
                 div()
+                    .w_full()
                     .p_3()
                     .rounded(px(8.0))
                     .border_1()
@@ -742,8 +769,13 @@ fn render_preview_modal(
                     .gap_2()
                     .text_size(px(ty.body))
                     .text_color(pal.text_secondary)
-                    .child(icon_svg("icons/info.svg", 16.0, pal.sandbox))
-                    .child(tr(loc, "preview.zero_findings")),
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .pt(px(2.0))
+                            .child(icon_svg("icons/info.svg", 16.0, pal.sandbox)),
+                    )
+                    .child(div().flex_1().min_w_0().child(tr(loc, "preview.zero_findings"))),
             );
         } else {
             let mut list = div()
@@ -1292,4 +1324,140 @@ fn render_confirm_modal(
         );
 
     modal_frame(title, None, 480.0, pal, ty, body, cx)
+}
+
+fn render_error_detail_modal(
+    app: &CrateRunApp,
+    summary: &str,
+    detail: &str,
+    pal: Palette,
+    ty: TypeScale,
+    cx: &mut Context<CrateRunApp>,
+) -> Div {
+    let loc = app.locale;
+    let copy_payload = format!("{summary}
+
+{detail}");
+
+    let body = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap_4()
+        .child(
+            div()
+                .w_full()
+                .p_3()
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(pal.error_border)
+                .bg(pal.error_bg)
+                .flex()
+                .items_start()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .pt(px(2.0))
+                        .child(icon_svg("icons/blocked.svg", 16.0, pal.error)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(ty.meta))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.error)
+                                .child(tr(loc, "error_detail.summary_label")),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(ty.body))
+                                .text_color(pal.text_primary)
+                                .child(summary.to_string()),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(ty.meta))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text_muted)
+                        .child(tr(loc, "error_detail.detail_label")),
+                )
+                .child(
+                    div()
+                        .id("error-detail-scroll")
+                        .w_full()
+                        .max_h(px(260.0))
+                        .overflow_y_scroll()
+                        .p_3()
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(pal.divider)
+                        .bg(pal.bg)
+                        .font_family("IBM Plex Mono")
+                        .text_size(px(ty.meta))
+                        .text_color(pal.text_primary)
+                        .child(detail.to_string()),
+                ),
+        )
+        .child(
+            div()
+                .pt_3()
+                .border_t_1()
+                .border_color(pal.divider)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(secondary_button(
+                    "err-detail-copy-btn",
+                    tr(loc, "error_detail.copy_btn"),
+                    false,
+                    false,
+                    pal,
+                    ty,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_payload.clone()));
+                        this.push_toast(
+                            tr(this.locale, "error_detail.copied"),
+                            crate::components::ui::ToastTone::Neutral,
+                            cx,
+                        );
+                    }),
+                ))
+                .child(primary_button(
+                    "err-detail-close-btn",
+                    tr(loc, "action.close"),
+                    false,
+                    pal,
+                    ty,
+                    cx.listener(|this, _, _, cx| {
+                        this.modal = None;
+                        cx.notify();
+                    }),
+                )),
+        );
+
+    modal_frame(
+        tr(loc, "error_detail.title").to_string(),
+        None,
+        620.0,
+        pal,
+        ty,
+        body,
+        cx,
+    )
 }
