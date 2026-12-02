@@ -439,6 +439,7 @@ impl DaemonState {
                 Ok(json!({ "ok": true }))
             }
             "ai.config.get" => {
+                const AI_KEY_ACCT: &str = "craterun/ai/api_key";
                 let raw = {
                     let store = self.lock_store()?;
                     store.get_setting("ai.config")?
@@ -451,15 +452,9 @@ impl DaemonState {
                     .get("protocol")
                     .and_then(Value::as_str)
                     .unwrap_or("openai_compatible");
-                let base_url = parsed
-                    .get("base_url")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let base_url = parsed.get("base_url").and_then(Value::as_str).unwrap_or("");
                 let model = parsed.get("model").and_then(Value::as_str).unwrap_or("");
-                let has_api_key = self
-                    .keychain
-                    .get_for_injection("craterun/ai/api_key")?
-                    .is_some();
+                let has_api_key = self.keychain.get_for_injection(AI_KEY_ACCT)?.is_some();
                 Ok(json!({
                     "protocol": protocol,
                     "base_url": base_url,
@@ -468,6 +463,7 @@ impl DaemonState {
                 }))
             }
             "ai.config.set" => {
+                const AI_KEY_ACCT: &str = "craterun/ai/api_key";
                 let protocol = params
                     .get("protocol")
                     .and_then(Value::as_str)
@@ -477,27 +473,19 @@ impl DaemonState {
                         "protokol AI harus openai_compatible atau anthropic_compatible".into(),
                     ));
                 }
-                let base_url = params
-                    .get("base_url")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
-                let model = params
-                    .get("model")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
+                let base_url = params.get("base_url").and_then(Value::as_str).unwrap_or("").trim();
+                let model = params.get("model").and_then(Value::as_str).unwrap_or("").trim();
                 let warning = validate_ai_base_url(base_url)?;
                 let clear_key = params
                     .get("clear_api_key")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 if clear_key {
-                    self.keychain.delete("craterun/ai/api_key")?;
+                    self.keychain.delete(AI_KEY_ACCT)?;
                 } else if let Some(api_key) = params.get("api_key").and_then(Value::as_str) {
                     let trimmed_key = api_key.trim();
                     if !trimmed_key.is_empty() {
-                        self.keychain.set("craterun/ai/api_key", trimmed_key)?;
+                        self.keychain.set(AI_KEY_ACCT, trimmed_key)?;
                     }
                 }
                 let cfg_json = serde_json::to_string(&json!({
@@ -510,10 +498,7 @@ impl DaemonState {
                     let store = self.lock_store()?;
                     store.set_setting("ai.config", &cfg_json)?;
                 }
-                let has_api_key = self
-                    .keychain
-                    .get_for_injection("craterun/ai/api_key")?
-                    .is_some();
+                let has_api_key = self.keychain.get_for_injection(AI_KEY_ACCT)?.is_some();
                 Ok(json!({
                     "ok": true,
                     "has_api_key": has_api_key,
