@@ -416,7 +416,7 @@ fn render_terminal_tab(
                         .items_center()
                         .gap_2()
                         .flex_wrap()
-                        .child(div().w(px(190.0)).child(app.log_search_input.clone()))
+                        .child(div().w(px(260.0)).child(app.log_search_input.clone()))
                         .child(secondary_button(
                             "log-ts-btn",
                             tr(loc, "console.timestamps"),
@@ -942,7 +942,7 @@ fn render_files_tab(
                     app.fs_current_dir.clone()
                 }),
         )
-        .child(app.fs_search_input.clone())
+        .child(div().w_full().child(app.fs_search_input.clone()))
         .when(!app.fs_search_results.is_empty(), |el| {
             let mut res_box = div()
                 .max_h(px(120.0))
@@ -983,7 +983,7 @@ fn render_files_tab(
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(app.fs_new_entry_input.clone())
+                .child(div().w_full().child(app.fs_new_entry_input.clone()))
                 .child(
                     div()
                         .flex()
@@ -1716,10 +1716,10 @@ fn render_docs_tab(
     );
     let trusted_desc = match loc {
         Locale::Id => {
-            "Dinaikkan secara sadar lewat trust.request -> trust.confirm di UI. Berjalan di environment mise host."
+            "Disetujui secara sadar melalui konfirmasi di aplikasi. Berjalan di environment mise pada perangkat ini."
         }
         Locale::En => {
-            "Elevated deliberately via UI trust.request -> trust.confirm. Runs in host mise environment."
+            "Approved explicitly through confirmation in the app. Runs in the host mise environment."
         }
     };
     let untrusted_desc = match loc {

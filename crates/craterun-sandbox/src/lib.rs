@@ -30,10 +30,22 @@ pub trait ContainerEngine: Send + Sync {
 #[derive(Debug, Default, Clone)]
 pub struct SystemContainerEngine;
 
+#[cfg(windows)]
+fn configure_background_command(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn configure_background_command(_cmd: &mut Command) {}
+
 impl SystemContainerEngine {
     fn detect_engine() -> Option<(String, String)> {
         for bin in ["podman", "docker"] {
-            if let Ok(out) = Command::new(bin).arg("--version").output() {
+            let mut cmd = Command::new(bin);
+            configure_background_command(&mut cmd);
+            if let Ok(out) = cmd.arg("--version").output() {
                 if out.status.success() {
                     let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
                     return Some((bin.to_string(), ver));
@@ -359,7 +371,9 @@ impl ContainerEngine for SystemContainerEngine {
 
     fn cleanup_labeled(&self, run_id: &str) -> Result<(), CrateRunError> {
         if let Some((engine, _)) = Self::detect_engine() {
-            let _ = Command::new(engine)
+            let mut cmd = Command::new(engine);
+            configure_background_command(&mut cmd);
+            let _ = cmd
                 .args(["rm", "-f", &format!("craterun-{run_id}")])
                 .output();
         }

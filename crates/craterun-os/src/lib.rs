@@ -194,6 +194,18 @@ fn resolve_run_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("run")
 }
 
+pub const WINDOWS_CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Mencegah jendela konsol muncul pada Windows saat proses latar dijalankan dari aplikasi GUI.
+#[cfg(windows)]
+pub fn configure_background_command(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(WINDOWS_CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+pub fn configure_background_command(_cmd: &mut Command) {}
+
 /// Mendeteksi argumen awal interpreter Python yang benar-benar bisa dieksekusi per OS.
 /// Di Windows menghindari alias Microsoft Store `python3.exe` (exit code 49) dengan memilih `python` atau `py -3`.
 pub fn detect_python_argv() -> Vec<String> {
@@ -208,6 +220,7 @@ pub fn detect_python_argv() -> Vec<String> {
             continue;
         };
         let mut cmd = Command::new(program);
+        configure_background_command(&mut cmd);
         cmd.args(prefix_args).arg("--version");
         if let Ok(out) = cmd.output() {
             if out.status.success() {

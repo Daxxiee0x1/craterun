@@ -113,14 +113,7 @@ fn ensure_daemon_running() {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
 
-    // Prevent flashing a console window on Windows when auto-starting the background daemon.
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
-    }
+    craterun_os::configure_background_command(&mut cmd);
 
     if cmd.spawn().is_err() {
         return;

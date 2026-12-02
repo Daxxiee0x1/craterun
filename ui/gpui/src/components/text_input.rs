@@ -722,6 +722,7 @@ impl Render for TextInput {
             .flex()
             .items_center()
             .w_full()
+            .min_w(px(120.0))
             .min_h(px(40.0))
             .px_3()
             .py_1()

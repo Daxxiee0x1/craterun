@@ -37,6 +37,16 @@ pub struct HardenedGit {
     pub empty_hooks_dir: PathBuf,
 }
 
+#[cfg(windows)]
+fn configure_background_command(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn configure_background_command(_cmd: &mut Command) {}
+
 impl HardenedGit {
     pub fn new(empty_hooks_dir: PathBuf) -> Self {
         Self { empty_hooks_dir }
@@ -45,6 +55,7 @@ impl HardenedGit {
     /// Membangun Command git dengan daftar argv keras S-09 dan lingkungan bersih tanpa GIT_*.
     pub fn hardened_command(&self, extra_args: &[&str]) -> Command {
         let mut cmd = Command::new("git");
+        configure_background_command(&mut cmd);
         for (k, _) in std::env::vars() {
             if k.to_ascii_uppercase().starts_with("GIT_") {
                 cmd.env_remove(k);
@@ -88,7 +99,9 @@ impl HardenedGit {
     }
 
     pub fn version(&self) -> Result<String, CrateRunError> {
-        let out = Command::new("git")
+        let mut cmd = Command::new("git");
+        configure_background_command(&mut cmd);
+        let out = cmd
             .arg("--version")
             .output()
             .map_err(|e| CrateRunError::NotFound(format!("git tidak ditemukan: {e}")))?;

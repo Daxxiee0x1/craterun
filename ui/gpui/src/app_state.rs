@@ -1690,7 +1690,7 @@ impl CrateRunApp {
             (
                 "import".to_string(),
                 tr(loc, "library.import_btn").to_string(),
-                "project.import".to_string(),
+                tr(loc, "nav.projects").to_string(),
             ),
             (
                 "theme".to_string(),
@@ -1699,38 +1699,43 @@ impl CrateRunApp {
                 } else {
                     tr(loc, "settings.theme.dark").to_string()
                 },
-                "settings.theme".to_string(),
+                tr(loc, "settings.theme").to_string(),
             ),
             (
                 "lang".to_string(),
                 if loc == Locale::Id {
-                    "Switch UI language to English".to_string()
+                    "Switch language to English".to_string()
                 } else {
-                    "Ganti bahasa UI ke Indonesia".to_string()
+                    "Ganti bahasa ke Indonesia".to_string()
                 },
-                "craterun-i18n".to_string(),
+                tr(loc, "settings.lang").to_string(),
             ),
             (
                 "doctor".to_string(),
                 tr(loc, "settings.doctor.run_btn").to_string(),
-                "doctor.run".to_string(),
+                tr(loc, "settings.doctor.title").to_string(),
             ),
             (
                 "onboarding".to_string(),
                 tr(loc, "nav.onboarding").to_string(),
-                "onboarding 1-3".to_string(),
+                tr(loc, "nav.group.ref").to_string(),
             ),
             (
                 "snippets".to_string(),
                 tr(loc, "nav.snippets").to_string(),
-                "snippet.list".to_string(),
+                tr(loc, "nav.group.main").to_string(),
             ),
         ];
         for p in &self.projects {
+            let trust_key = match p.trust_level {
+                TrustLevel::Trusted => "trust.trusted",
+                TrustLevel::Untrusted => "trust.untrusted",
+                TrustLevel::Blocked => "trust.blocked",
+            };
             all.push((
                 format!("proj:{}", p.id),
                 format!("{}: {}", tr(loc, "action.open"), p.name),
-                p.trust_level.as_str().to_string(),
+                tr(loc, trust_key).to_string(),
             ));
         }
         let q = self

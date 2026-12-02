@@ -96,7 +96,7 @@ pub fn render_snippets(
                                 .child(app.snippet_desc_input.clone()),
                         ),
                 )
-                .child(app.snippet_body_input.clone())
+                .child(div().w_full().child(app.snippet_body_input.clone()))
                 .child(
                     div()
                         .flex()
@@ -130,7 +130,9 @@ pub fn render_snippets(
 
     page = page.child(
         div()
-            .max_w(px(420.0))
+            .w_full()
+            .min_w(px(320.0))
+            .max_w(px(640.0))
             .child(app.snippet_search_input.clone()),
     );
 

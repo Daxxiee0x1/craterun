@@ -329,13 +329,16 @@ impl RunnerState {
                 (prog, rest, env_all)
             };
 
-            let mut child = Command::new(&program)
-                .args(&args)
+            let mut cmd = Command::new(&program);
+            cmd.args(&args)
                 .current_dir(&workdir)
                 .envs(&extra_env)
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
-                .kill_on_drop(true)
+                .kill_on_drop(true);
+            #[cfg(windows)]
+            cmd.creation_flags(craterun_os::WINDOWS_CREATE_NO_WINDOW);
+            let mut child = cmd
                 .spawn()
                 .map_err(|e| CrateRunError::Internal(format!("gagal memulai {program}: {e}")))?;
 
