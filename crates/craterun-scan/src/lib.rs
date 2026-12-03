@@ -20,11 +20,37 @@ const TYPOSQUATS: &[&str] = &["lodahs", "reqeusts", "axois", "expresss", "crosse
 /// Pemindaian heuristik statis sebelum run (FR-26, T-025). Tidak mengeksekusi apa pun.
 pub fn scan_project(root: &Path) -> Result<ScanReport, CrateRunError> {
     let mut findings = Vec::new();
+    inspect_node_structure(root, &mut findings);
     scan_dir(root, "", 0, &mut findings)?;
     Ok(ScanReport {
         disclaimer: SCAN_DISCLAIMER_ID.to_string(),
         findings,
     })
+}
+
+fn inspect_node_structure(root: &Path, findings: &mut Vec<ScanFinding>) {
+    if !root.join("package.json").is_file() {
+        return;
+    }
+    let mut missing = Vec::new();
+    if !root.join("node_modules").is_dir() {
+        missing.push("node_modules");
+    }
+    if !root.join("dist").is_dir() {
+        missing.push("dist");
+    }
+    if !missing.is_empty() {
+        findings.push(ScanFinding {
+            rule_id: "node-project-structure".into(),
+            severity: FindingSeverity::Info,
+            file_path: Some("package.json".into()),
+            line: None,
+            message: format!(
+                "Direktori {} belum ada. Disarankan menjalankan npm install sebelum memulai pengembangan dengan npm start atau npm run dev.",
+                missing.join(" dan ")
+            ),
+        });
+    }
 }
 
 fn scan_dir(
@@ -147,6 +173,33 @@ mod tests {
         assert!(ids.contains(&"lifecycle-script"));
         assert!(ids.contains(&"typosquat-candidate"));
         assert!(ids.contains(&"sensitive-path"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn reports_missing_node_modules_and_dist_for_node_projects() {
+        let tmp =
+            std::env::temp_dir().join(format!("craterun-scan-node-{}", craterun_core::new_id()));
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(tmp.join("package.json"), r#"{"name":"demo"}"#).unwrap();
+
+        let report_missing = scan_project(&tmp).unwrap();
+        let finding = report_missing
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "node-project-structure")
+            .expect("node structure finding");
+        assert!(finding.message.contains("node_modules"));
+        assert!(finding.message.contains("dist"));
+
+        fs::create_dir_all(tmp.join("node_modules")).unwrap();
+        fs::create_dir_all(tmp.join("dist")).unwrap();
+        let report_ready = scan_project(&tmp).unwrap();
+        let still_missing = report_ready
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "node-project-structure");
+        assert!(!still_missing);
         let _ = fs::remove_dir_all(&tmp);
     }
 }

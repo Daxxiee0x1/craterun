@@ -5,7 +5,7 @@ use gpui::{
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Global, GlobalElementId,
     KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
     Pixels, Point, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle,
-    Window, actions, div, fill, point, prelude::*, px, relative, size,
+    Window, actions, div, fill, point, prelude::*, px, size,
 };
 
 use crate::theme::{Palette, TextScale, ThemeMode, TypeScale};
@@ -548,7 +548,10 @@ impl Element for TextInputElement {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
-        style.size.width = relative(1.0).into();
+        style.flex_grow = 1.0;
+        style.flex_shrink = 1.0;
+        style.flex_basis = px(0.0).into();
+        style.min_size.width = px(0.0).into();
         style.size.height = window.line_height().into();
         (window.request_layout(style, [], cx), ())
     }
@@ -721,18 +724,20 @@ impl Render for TextInput {
         let mut el = div()
             .flex()
             .items_center()
-            .w_full()
-            .min_w(px(120.0))
+            .min_w_0()
             .min_h(px(40.0))
             .px_3()
             .py_1()
-            .rounded(px(8.0))
+            .rounded(px(6.0))
             .bg(pal.bg)
             .border(px(if focused { 2.0 } else { 1.0 }))
             .border_color(if focused {
                 pal.focus_ring
             } else {
                 pal.border_control
+            })
+            .when(!focused, |d| {
+                d.hover(move |s| s.border_color(pal.text_secondary))
             })
             .text_color(pal.text_primary)
             .text_size(px(ty.body))

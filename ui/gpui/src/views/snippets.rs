@@ -2,7 +2,10 @@ use craterun_i18n::tr;
 use gpui::{Context, Div, FontWeight, div, prelude::*, px};
 
 use crate::app_state::CrateRunApp;
-use crate::components::ui::{primary_button, secondary_button, trust_badge};
+use crate::assets::icon_svg;
+use crate::components::ui::{
+    inset_card, primary_button, secondary_button, surface_card, trust_badge,
+};
 use crate::theme::{Palette, TypeScale};
 
 pub fn render_snippets(
@@ -67,38 +70,89 @@ pub fn render_snippets(
     // Optional create-snippet form (always starts Untrusted, FR-12)
     if app.snippet_creating {
         page = page.child(
-            div()
+            surface_card(pal)
                 .p_4()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(pal.border_control)
-                .bg(pal.surface)
-                .flex()
-                .flex_col()
                 .gap_3()
                 .child(
                     div()
+                        .text_size(px(ty.meta))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text_primary)
+                        .child(tr(loc, "snippets.new_btn")),
+                )
+                .child(
+                    div()
                         .flex()
-                        .items_center()
+                        .items_start()
                         .gap_3()
                         .flex_wrap()
                         .child(
                             div()
                                 .flex_1()
                                 .min_w(px(180.0))
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_size(px(ty.meta))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_secondary)
+                                        .child(tr(loc, "snippets.field_name")),
+                                )
                                 .child(app.snippet_name_input.clone()),
                         )
-                        .child(div().w(px(160.0)).child(app.snippet_lang_input.clone()))
+                        .child(
+                            div()
+                                .w(px(160.0))
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_size(px(ty.meta))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_secondary)
+                                        .child(tr(loc, "snippets.field_lang")),
+                                )
+                                .child(app.snippet_lang_input.clone()),
+                        )
                         .child(
                             div()
                                 .flex_1()
                                 .min_w(px(200.0))
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_size(px(ty.meta))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_secondary)
+                                        .child(tr(loc, "snippets.field_desc")),
+                                )
                                 .child(app.snippet_desc_input.clone()),
                         ),
                 )
-                .child(div().w_full().child(app.snippet_body_input.clone()))
                 .child(
                     div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(ty.meta))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(pal.text_secondary)
+                                .child(tr(loc, "snippets.field_body")),
+                        )
+                        .child(app.snippet_body_input.clone()),
+                )
+                .child(
+                    div()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(pal.divider)
                         .flex()
                         .justify_end()
                         .gap_3()
@@ -130,7 +184,6 @@ pub fn render_snippets(
 
     page = page.child(
         div()
-            .w_full()
             .min_w(px(320.0))
             .max_w(px(640.0))
             .child(app.snippet_search_input.clone()),
@@ -138,16 +191,11 @@ pub fn render_snippets(
 
     if app.snippets.is_empty() {
         return page.child(
-            div()
+            surface_card(pal)
                 .p_8()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(pal.divider)
-                .bg(pal.surface)
-                .flex()
-                .flex_col()
                 .items_center()
-                .gap_2()
+                .gap_3()
+                .child(icon_svg("icons/snippet.svg", 24.0, pal.text_muted))
                 .child(
                     div()
                         .text_size(px(ty.subhead))
@@ -157,6 +205,8 @@ pub fn render_snippets(
                 )
                 .child(
                     div()
+                        .max_w(px(460.0))
+                        .text_center()
                         .text_size(px(ty.body))
                         .text_color(pal.text_secondary)
                         .child(tr(loc, "snippets.empty_desc")),
@@ -167,6 +217,7 @@ pub fn render_snippets(
     let mut list_pane = div()
         .id("snippets-list-scroll")
         .flex_1()
+        .min_w_0()
         .h_full()
         .overflow_y_scroll()
         .rounded(px(8.0))
@@ -182,71 +233,77 @@ pub fn render_snippets(
             .selected_snippet
             .as_ref()
             .is_some_and(|d| d.snippet.id == snip.id);
-        list_pane = list_pane.child(
-            div()
-                .id(("snip-row", ix))
-                .px_4()
-                .py_3()
-                .border_b_1()
-                .border_color(pal.divider)
-                .bg(if selected {
-                    pal.surface_hover
-                } else {
-                    pal.surface
-                })
-                .cursor_pointer()
-                .hover(move |s| s.bg(pal.surface_hover))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.load_snippet_detail(sid.clone(), cx);
-                }))
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .font_family("IBM Plex Mono")
-                                .text_size(px(ty.body))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(pal.text_primary)
-                                .child(snip.name.clone()),
-                        )
-                        .child(trust_badge(snip.trust_level, false, loc, pal, ty)),
-                )
-                .when(!snip.description.is_empty(), |el| {
-                    el.child(
+        let mut row = div()
+            .id(("snip-row", ix))
+            .px_4()
+            .py_3()
+            .border_b_1()
+            .border_color(pal.divider)
+            .bg(if selected {
+                pal.surface_hover
+            } else {
+                pal.surface
+            })
+            .cursor_pointer()
+            .hover(move |s| s.bg(pal.surface_hover))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.load_snippet_detail(sid.clone(), cx);
+            }))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
                         div()
-                            .text_size(px(ty.meta))
-                            .text_color(pal.text_secondary)
-                            .child(snip.description.clone()),
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .font_family("IBM Plex Mono")
+                            .text_size(px(ty.body))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_primary)
+                            .child(snip.name.clone()),
                     )
-                })
-                .child(
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .child(trust_badge(snip.trust_level, false, loc, pal, ty)),
+                    ),
+            )
+            .when(!snip.description.is_empty(), |el| {
+                el.child(
                     div()
-                        .font_family("IBM Plex Mono")
+                        .min_w_0()
                         .text_size(px(ty.meta))
-                        .text_color(pal.text_muted)
-                        .child(format!("{} · {}", snip.language, snip.file_path)),
-                ),
-        );
+                        .text_color(pal.text_secondary)
+                        .child(snip.description.clone()),
+                )
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .font_family("IBM Plex Mono")
+                    .text_size(px(ty.meta))
+                    .text_color(pal.text_muted)
+                    .child(format!("{} · {}", snip.language, snip.file_path)),
+            );
+        if selected {
+            row = row.border_l_2().border_color(pal.text_primary);
+        }
+        list_pane = list_pane.child(row);
     }
 
     let detail_pane = if let Some(detail) = app.selected_snippet.as_ref() {
-        div()
+        surface_card(pal)
             .flex_1()
+            .min_w_0()
             .h_full()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(pal.divider)
-            .bg(pal.surface)
             .p_5()
-            .flex()
-            .flex_col()
             .gap_3()
             .child(
                 div()
@@ -256,6 +313,8 @@ pub fn render_snippets(
                     .gap_3()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap_1()
@@ -274,37 +333,43 @@ pub fn render_snippets(
                                     .child(detail.snippet.description.clone()),
                             ),
                     )
-                    .child(trust_badge(detail.snippet.trust_level, false, loc, pal, ty)),
+                    .child(div().flex_shrink_0().child(trust_badge(
+                        detail.snippet.trust_level,
+                        false,
+                        loc,
+                        pal,
+                        ty,
+                    ))),
             )
             .child(
-                div()
+                inset_card(pal)
                     .id("snippet-body-scroll")
                     .flex_1()
                     .overflow_y_scroll()
                     .p_4()
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(pal.divider)
-                    .bg(pal.bg)
                     .font_family("IBM Plex Mono")
                     .text_size(px(ty.meta))
                     .text_color(pal.text_primary)
                     .child(detail.body.clone()),
             )
     } else {
-        div()
+        surface_card(pal)
             .flex_1()
+            .min_w_0()
             .h_full()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(pal.divider)
-            .bg(pal.surface)
-            .flex()
             .items_center()
             .justify_center()
+            .gap_2()
+            .p_6()
+            .child(icon_svg("icons/snippet.svg", 24.0, pal.text_muted))
+            .child(
+                div()
+                    .max_w(px(360.0))
+                    .text_center()
             .text_size(px(ty.body))
             .text_color(pal.text_muted)
-            .child(tr(loc, "files.empty_selection"))
+                    .child(tr(loc, "files.empty_selection")),
+            )
     };
 
     page.child(

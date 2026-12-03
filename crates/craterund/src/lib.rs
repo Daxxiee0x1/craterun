@@ -620,11 +620,11 @@ impl DaemonState {
 
 fn load_or_detect_config(root: &Path) -> Result<craterun_core::RunConfig, CrateRunError> {
     let toml_path = root.join(".craterun.toml");
-    if toml_path.is_file() {
+    let cfg = if toml_path.is_file() {
         let raw = std::fs::read_to_string(&toml_path).map_err(internal_err)?;
         parse_and_validate_craterun_toml(&raw).map_err(|errs| {
             CrateRunError::Validation(serde_json::to_string(&errs).unwrap_or_default())
-        })
+        })?
     } else {
         let det = detect_project(root)?;
         det.proposed_config.ok_or_else(|| {
@@ -632,8 +632,50 @@ fn load_or_detect_config(root: &Path) -> Result<craterun_core::RunConfig, CrateR
                 "runtime tidak terdeteksi dan .craterun.toml belum ada; tambahkan .craterun.toml"
                     .into(),
             )
-        })
+        })?
+    };
+    Ok(ensure_node_install_preflight(root, cfg))
+}
+
+fn ensure_node_install_preflight(
+    root: &Path,
+    mut cfg: craterun_core::RunConfig,
+) -> craterun_core::RunConfig {
+    let workdir = if cfg.run.workdir.is_empty() || cfg.run.workdir == "." {
+        root.to_path_buf()
+    } else {
+        root.join(&cfg.run.workdir)
+    };
+    if !workdir.join("package.json").is_file() {
+        return cfg;
     }
+    let is_npm_dev_or_start = match cfg.run.command.as_slice() {
+        [bin, arg] if bin == "npm" && arg == "start" => true,
+        [bin, sub, script]
+            if bin == "npm"
+                && sub == "run"
+                && matches!(script.as_str(), "dev" | "start" | "preview") =>
+        {
+            true
+        }
+        _ => false,
+    };
+    let missing_dirs = !workdir.join("node_modules").is_dir() || !workdir.join("dist").is_dir();
+    let has_npm_lock = workdir.join("package-lock.json").is_file()
+        || workdir.join("npm-shrinkwrap.json").is_file();
+
+    if is_npm_dev_or_start && missing_dirs && cfg.run.install.is_none() {
+        cfg.run.install = Some(vec!["npm".into(), "install".into()]);
+    } else if !has_npm_lock
+        && cfg
+            .run
+            .install
+            .as_deref()
+            .is_some_and(|args| args.len() >= 2 && args[0] == "npm" && args[1] == "ci")
+    {
+        cfg.run.install = Some(vec!["npm".into(), "install".into()]);
+    }
+    cfg
 }
 
 fn req_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, CrateRunError> {
@@ -1019,5 +1061,21 @@ mod tests {
         .unwrap();
         let _ = handle.await;
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn node_preflight_injects_npm_install_when_dirs_missing() {
+        let tmp = std::env::temp_dir().join(format!("cr-node-pre-{}", new_id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("package.json"), r#"{"scripts":{"dev":"vite"}}"#).unwrap();
+        std::fs::write(
+            tmp.join(".craterun.toml"),
+            "[runtime]\nname = \"node\"\n\n[run]\ncommand = [\"npm\", \"run\", \"dev\"]\n",
+        )
+        .unwrap();
+
+        let cfg = load_or_detect_config(&tmp).unwrap();
+        assert_eq!(cfg.run.install, Some(vec!["npm".into(), "install".into()]));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
