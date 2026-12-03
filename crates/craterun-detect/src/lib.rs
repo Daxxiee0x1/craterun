@@ -725,6 +725,7 @@ pub fn detect_project(root: &Path) -> Result<DetectionResult, CrateRunError> {
 
     let pkg_path = root.join("package.json");
     let nvmrc_path = root.join(".nvmrc");
+    let mut node_scripts: Option<serde_json::Map<String, serde_json::Value>> = None;
     if pkg_path.is_file() || nvmrc_path.is_file() {
         let mut pkg_ver = None;
         let mut nvm_ver = None;
@@ -732,6 +733,9 @@ pub fn detect_project(root: &Path) -> Result<DetectionResult, CrateRunError> {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
                 if let Some(eng) = v.pointer("/engines/node").and_then(|x| x.as_str()) {
                     pkg_ver = extract_digits_version(eng);
+                }
+                if let Some(scripts) = v.get("scripts").and_then(|x| x.as_object()) {
+                    node_scripts = Some(scripts.clone());
                 }
             }
         }
@@ -800,10 +804,7 @@ pub fn detect_project(root: &Path) -> Result<DetectionResult, CrateRunError> {
 
     let (proposed_config, proposed_toml) = if let Some((rt, ver, _)) = &primary {
         let (install, command) = match rt {
-            RuntimeKind::Node => (
-                Some(vec!["npm".into(), "ci".into()]),
-                vec!["npm".into(), "start".into()],
-            ),
+            RuntimeKind::Node => detect_node_commands(root, node_scripts.as_ref()),
             RuntimeKind::Python => (
                 reqs.is_file().then(|| {
                     vec![
@@ -869,6 +870,33 @@ pub fn detect_project(root: &Path) -> Result<DetectionResult, CrateRunError> {
         proposed_config,
         proposed_toml,
     })
+}
+
+fn detect_node_commands(
+    root: &Path,
+    scripts: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> (Option<Vec<String>>, Vec<String>) {
+    let has_node_modules = root.join("node_modules").is_dir();
+    let has_dist = root.join("dist").is_dir();
+    let has_npm_lock =
+        root.join("package-lock.json").is_file() || root.join("npm-shrinkwrap.json").is_file();
+
+    let install = if !has_node_modules || !has_dist || !has_npm_lock {
+        Some(vec!["npm".into(), "install".into()])
+    } else {
+        Some(vec!["npm".into(), "ci".into()])
+    };
+
+    let command = match scripts {
+        Some(map) if map.contains_key("start") => vec!["npm".into(), "start".into()],
+        Some(map) if map.contains_key("dev") => vec!["npm".into(), "run".into(), "dev".into()],
+        Some(map) if map.contains_key("preview") => {
+            vec!["npm".into(), "run".into(), "preview".into()]
+        }
+        _ => vec!["npm".into(), "start".into()],
+    };
+
+    (install, command)
 }
 
 fn extract_digits_version(raw: &str) -> Option<String> {
@@ -956,6 +984,60 @@ pub fn diagnose_stderr(stderr_text: &str) -> Vec<ErrorGuidance> {
                 "CrateRun tidak menjalankan installer sistem secara otomatis.".into(),
             ],
             suggested_command: None,
+        });
+    }
+
+    if stderr_text.contains("Missing script: \"start\"") {
+        out.push(ErrorGuidance {
+            code: "NODE_MISSING_START_SCRIPT".into(),
+            title: "Skrip 'start' tidak ditemukan di package.json".into(),
+            cause: "Proyek ini tidak mendefinisikan skrip 'start'; proyek Vite/web modern umumnya memakai 'dev'."
+                .into(),
+            steps: vec![
+                "Pastikan node_modules sudah terpasang lewat npm install.".into(),
+                "Gunakan perintah npm run dev di .craterun.toml atau periksa bagian scripts pada package.json."
+                    .into(),
+            ],
+            suggested_command: Some(vec!["npm".into(), "run".into(), "dev".into()]),
+        });
+    }
+
+    if stderr_text.contains("npm ci")
+        && (stderr_text.contains("package-lock.json")
+            || stderr_text.contains("in sync")
+            || stderr_text.contains("EUSAGE"))
+    {
+        out.push(ErrorGuidance {
+            code: "NPM_CI_LOCKFILE_ERROR".into(),
+            title: "Perintah npm ci gagal karena lockfile tidak tersedia atau tidak sinkron".into(),
+            cause: "npm ci membutuhkan package-lock.json yang cocok persis dengan package.json."
+                .into(),
+            steps: vec![
+                "Jalankan npm install terlebih dulu agar node_modules terbentuk sebelum npm start atau npm run dev."
+                    .into(),
+            ],
+            suggested_command: Some(vec!["npm".into(), "install".into()]),
+        });
+    }
+
+    let missing_node_tool = stderr_text.contains("Cannot find package")
+        || stderr_text.contains("is not recognized as an internal or external command")
+        || stderr_text.contains("vite: not found")
+        || (stderr_text.contains("ENOENT")
+            && (stderr_text.contains("node_modules") || stderr_text.contains("dist")));
+    if missing_node_tool {
+        out.push(ErrorGuidance {
+            code: "NODE_DEPS_OR_BUILD_MISSING".into(),
+            title: "Direktori node_modules atau dist belum tersedia".into(),
+            cause: "Dependensi atau hasil build proyek Node belum terpasang sebelum perintah pengembangan dijalankan."
+                .into(),
+            steps: vec![
+                "Jalankan npm install sebelum memulai pengembangan dengan npm start atau npm run dev."
+                    .into(),
+                "Bila proyek memakai tahap build untuk membuat dist, jalankan npm run build setelah npm install."
+                    .into(),
+            ],
+            suggested_command: Some(vec!["npm".into(), "install".into()]),
         });
     }
 
@@ -1075,5 +1157,59 @@ mod tests {
                 ][..]
             )
         );
+    }
+
+    #[test]
+    fn detect_node_vite_without_node_modules_proposes_npm_install_and_dev() {
+        let tmp =
+            std::env::temp_dir().join(format!("craterun-det-vite-{}", craterun_core::new_id()));
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(
+            tmp.join("package.json"),
+            r#"{"scripts":{"dev":"vite","build":"vite build"}}"#,
+        )
+        .unwrap();
+        fs::write(tmp.join("package-lock.json"), "{}").unwrap();
+
+        let det = detect_project(&tmp).unwrap();
+        let cfg = det.proposed_config.expect("proposed config");
+        assert_eq!(cfg.run.install, Some(vec!["npm".into(), "install".into()]));
+        assert_eq!(
+            cfg.run.command,
+            vec!["npm".to_string(), "run".to_string(), "dev".to_string()]
+        );
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn detect_node_with_start_and_present_dirs_proposes_ci_and_start() {
+        let tmp =
+            std::env::temp_dir().join(format!("craterun-det-node-{}", craterun_core::new_id()));
+        fs::create_dir_all(tmp.join("node_modules")).unwrap();
+        fs::create_dir_all(tmp.join("dist")).unwrap();
+        fs::write(
+            tmp.join("package.json"),
+            r#"{"scripts":{"start":"node dist/index.js","dev":"vite"}}"#,
+        )
+        .unwrap();
+        fs::write(tmp.join("package-lock.json"), "{}").unwrap();
+
+        let det = detect_project(&tmp).unwrap();
+        let cfg = det.proposed_config.expect("proposed config");
+        assert_eq!(cfg.run.install, Some(vec!["npm".into(), "ci".into()]));
+        assert_eq!(
+            cfg.run.command,
+            vec!["npm".to_string(), "start".to_string()]
+        );
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn error_diagnoser_detects_missing_start_and_missing_dist() {
+        let list = diagnose_stderr("npm error Missing script: \"start\"\nnpm error EUSAGE");
+        assert!(list.iter().any(|g| g.code == "NODE_MISSING_START_SCRIPT"));
+
+        let list2 = diagnose_stderr("Error: ENOENT: open 'dist/index.js'");
+        assert!(list2.iter().any(|g| g.code == "NODE_DEPS_OR_BUILD_MISSING"));
     }
 }
