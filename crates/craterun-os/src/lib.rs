@@ -459,21 +459,18 @@ fn normalize_editor_input(raw: &str) -> &str {
     }
 }
 
+#[cfg(unix)]
 fn is_executable_file(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::metadata(path)
+    use std::os::unix::fs::PermissionsExt;
+    path.is_file()
+        && fs::metadata(path)
             .map(|m| (m.permissions().mode() & 0o111) != 0)
             .unwrap_or(false)
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+}
+
+#[cfg(not(unix))]
+fn is_executable_file(path: &Path) -> bool {
+    path.is_file()
 }
 
 fn is_forbidden_editor_shell(editor_bin: &str) -> bool {
