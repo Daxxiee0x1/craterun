@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use craterun_core::{
     DefaultMode, DoctorCheck, ErrorGuidance, Locale, LogLine, LogStream, Project, RunRecord,
-    RunStatus, SandboxStatus, Snippet, TrustLevel,
+    RunStatus, SandboxStatus, Snippet, TrustLevel, now_utc,
 };
 use craterun_i18n::tr;
 use gpui::{
@@ -17,11 +17,13 @@ use crate::ipc_client::{
     ConfigValidatePayload, FsReadPayload, FsSearchMatch, FsTreeEntry, IpcCallError,
     ProjectWorkspaceData, RunPreviewPayload, SnippetDetailPayload, UpdateCheckPayload,
     change_trust_via_ui, check_updates, create_fs_entry, create_snippet, delete_fs_entry,
-    fetch_project_workspace, fetch_snapshot, get_setting, get_snippet_detail, git_commit, git_pull,
-    import_project, list_fs_tree, list_snippets, open_in_external_editor, read_fs_file,
-    read_run_logs, remove_project, request_run_preview, run_doctor_checks, search_fs, set_secret,
-    set_setting, shutdown_daemon, start_run_with_preview, stop_run, validate_toml, write_fs_file,
+    fetch_project_workspace, fetch_snapshot, get_ai_config, get_setting, get_snippet_detail,
+    git_commit, git_pull, import_project, list_fs_tree, list_snippets, open_in_external_editor,
+    read_fs_file, read_run_logs, remove_project, request_run_preview, run_doctor_checks,
+    save_ai_config, search_fs, set_secret, set_setting, shutdown_daemon, start_run_with_preview,
+    stop_run, validate_toml, write_fs_file,
 };
+use crate::syntax::{detect_language, try_format_lines};
 use crate::theme::{TextScale, ThemeMode};
 use crate::validation::{RepoTargetKind, format_redacted_doctor_report, preview_repo_input};
 
@@ -123,6 +125,10 @@ pub enum ModalKind {
     },
     Shortcuts,
     Confirm(ConfirmAction),
+    ErrorDetail {
+        summary: String,
+        detail: String,
+    },
 }
 
 pub struct CrateRunApp {
@@ -205,12 +211,19 @@ pub struct CrateRunApp {
     // Settings & Doctor state
     pub doctor_checks: Vec<DoctorCheck>,
     pub loading_doctor: bool,
+    pub doctor_last_run: Option<String>,
     pub update_check_enabled: bool,
     pub update_result: Option<UpdateCheckPayload>,
     pub show_advanced_settings: bool,
     pub adv_deps_enabled: bool,
     pub adv_plugins_enabled: bool,
     pub adv_ai_enabled: bool,
+    pub ai_protocol: String,
+    pub ai_endpoint_input: Entity<TextInput>,
+    pub ai_model_input: Entity<TextInput>,
+    pub ai_api_key_input: Entity<TextInput>,
+    pub ai_has_api_key: bool,
+    pub ai_url_warning: Option<String>,
 
     // Dialogs & transient feedback
     pub modal: Option<ModalKind>,
@@ -250,10 +263,10 @@ impl CrateRunApp {
             cx.new(|cx| TextInput::new(tr(locale, "files.search_placeholder"), false, false, cx));
         let fs_new_entry_input =
             cx.new(|cx| TextInput::new(tr(locale, "files.new_file_placeholder"), false, true, cx));
-        let fs_line_input = cx.new(|cx| TextInput::new("", false, true, cx));
+        let fs_line_input = cx.new(|cx| TextInput::new("", false, true, cx).with_inline(true));
         let git_commit_input = cx
             .new(|cx| TextInput::new(tr(locale, "files.git_commit_placeholder"), false, false, cx));
-        let config_line_input = cx.new(|cx| TextInput::new("", false, true, cx));
+        let config_line_input = cx.new(|cx| TextInput::new("", false, true, cx).with_inline(true));
         let secret_name_input =
             cx.new(|cx| TextInput::new(tr(locale, "secrets.name_placeholder"), false, true, cx));
         let secret_value_input =
@@ -272,6 +285,24 @@ impl CrateRunApp {
             cx.new(|cx| TextInput::new(tr(locale, "import.url_placeholder"), false, true, cx));
         let import_name_input =
             cx.new(|cx| TextInput::new(tr(locale, "import.name_placeholder"), false, false, cx));
+        let ai_endpoint_input = cx.new(|cx| {
+            TextInput::new(
+                tr(locale, "settings.ai.endpoint_placeholder"),
+                false,
+                true,
+                cx,
+            )
+        });
+        let ai_model_input = cx
+            .new(|cx| TextInput::new(tr(locale, "settings.ai.model_placeholder"), false, true, cx));
+        let ai_api_key_input = cx.new(|cx| {
+            TextInput::new(
+                tr(locale, "settings.ai.api_key_placeholder"),
+                true,
+                true,
+                cx,
+            )
+        });
         let palette_input =
             cx.new(|cx| TextInput::new(tr(locale, "palette.placeholder"), false, false, cx));
 
@@ -290,21 +321,105 @@ impl CrateRunApp {
             }
         })
         .detach();
-        cx.subscribe(&fs_line_input, |this, _, ev, cx| {
-            if let TextInputEvent::Changed(text) = ev {
+        cx.subscribe(&fs_line_input, |this, _, ev, cx| match ev {
+            TextInputEvent::Changed(text) => {
                 if let Some(line) = this.fs_editor_lines.get_mut(this.fs_editor_selected_line) {
                     *line = text.clone();
                 }
                 cx.notify();
             }
+            TextInputEvent::Submitted => {
+                let idx = this.fs_editor_selected_line;
+                if idx < this.fs_editor_lines.len() {
+                    let cursor = this.fs_line_input.read(cx).cursor_byte_offset();
+                    let cur = this.fs_editor_lines[idx].clone();
+                    let split_at = cursor.min(cur.len());
+                    let (left, right) = cur.split_at(split_at);
+                    let left_str = left.to_string();
+                    let right_str = right.to_string();
+                    this.fs_editor_lines[idx] = left_str;
+                    let next = idx + 1;
+                    this.fs_editor_lines.insert(next, right_str.clone());
+                    this.fs_editor_selected_line = next;
+                    this.fs_line_input
+                        .update(cx, |i, cx| i.set_value_with_cursor(right_str, 0, cx));
+                    cx.notify();
+                }
+            }
+            TextInputEvent::MoveUp => {
+                if this.fs_editor_selected_line > 0 {
+                    this.select_fs_editor_line(this.fs_editor_selected_line - 1, cx);
+                }
+            }
+            TextInputEvent::MoveDown => {
+                if this.fs_editor_selected_line + 1 < this.fs_editor_lines.len() {
+                    this.select_fs_editor_line(this.fs_editor_selected_line + 1, cx);
+                }
+            }
+            TextInputEvent::BackspaceAtStart => {
+                let idx = this.fs_editor_selected_line;
+                if idx > 0 && idx < this.fs_editor_lines.len() {
+                    let tail = this.fs_editor_lines.remove(idx);
+                    let prev_idx = idx - 1;
+                    let join_pos = this.fs_editor_lines[prev_idx].len();
+                    this.fs_editor_lines[prev_idx].push_str(&tail);
+                    let merged = this.fs_editor_lines[prev_idx].clone();
+                    this.fs_editor_selected_line = prev_idx;
+                    this.fs_line_input
+                        .update(cx, |i, cx| i.set_value_with_cursor(merged, join_pos, cx));
+                    cx.notify();
+                }
+            }
         })
         .detach();
-        cx.subscribe(&config_line_input, |this, _, ev, cx| {
-            if let TextInputEvent::Changed(text) = ev {
+        cx.subscribe(&config_line_input, |this, _, ev, cx| match ev {
+            TextInputEvent::Changed(text) => {
                 if let Some(line) = this.config_lines.get_mut(this.config_selected_line) {
                     *line = text.clone();
                 }
                 cx.notify();
+            }
+            TextInputEvent::Submitted => {
+                let idx = this.config_selected_line;
+                if idx < this.config_lines.len() {
+                    let cursor = this.config_line_input.read(cx).cursor_byte_offset();
+                    let cur = this.config_lines[idx].clone();
+                    let split_at = cursor.min(cur.len());
+                    let (left, right) = cur.split_at(split_at);
+                    let left_str = left.to_string();
+                    let right_str = right.to_string();
+                    this.config_lines[idx] = left_str;
+                    let next = idx + 1;
+                    this.config_lines.insert(next, right_str.clone());
+                    this.config_selected_line = next;
+                    this.config_line_input
+                        .update(cx, |i, cx| i.set_value_with_cursor(right_str, 0, cx));
+                    cx.notify();
+                }
+            }
+            TextInputEvent::MoveUp => {
+                if this.config_selected_line > 0 {
+                    this.select_config_line(this.config_selected_line - 1, cx);
+                }
+            }
+            TextInputEvent::MoveDown => {
+                if this.config_selected_line + 1 < this.config_lines.len() {
+                    this.select_config_line(this.config_selected_line + 1, cx);
+                }
+            }
+            TextInputEvent::BackspaceAtStart => {
+                let idx = this.config_selected_line;
+                if idx > 0 && idx < this.config_lines.len() {
+                    let tail = this.config_lines.remove(idx);
+                    let prev_idx = idx - 1;
+                    let join_pos = this.config_lines[prev_idx].len();
+                    this.config_lines[prev_idx].push_str(&tail);
+                    let merged = this.config_lines[prev_idx].clone();
+                    this.config_selected_line = prev_idx;
+                    this.config_line_input
+                        .update(cx, |i, cx| i.set_value_with_cursor(merged, join_pos, cx));
+                    cx.notify();
+                }
             }
         })
         .detach();
@@ -336,6 +451,7 @@ impl CrateRunApp {
             TextInputEvent::Submitted => {
                 this.submit_import_repo(cx);
             }
+            _ => {}
         })
         .detach();
         cx.subscribe(&palette_input, |this, _, ev, cx| match ev {
@@ -345,9 +461,28 @@ impl CrateRunApp {
                 }
                 cx.notify();
             }
+            TextInputEvent::MoveDown => {
+                let len = this.palette_items(cx).len();
+                if len > 0
+                    && let Some(ModalKind::CommandPalette { selected_index }) = &mut this.modal
+                {
+                    *selected_index = (*selected_index + 1) % len;
+                    cx.notify();
+                }
+            }
+            TextInputEvent::MoveUp => {
+                let len = this.palette_items(cx).len();
+                if len > 0
+                    && let Some(ModalKind::CommandPalette { selected_index }) = &mut this.modal
+                {
+                    *selected_index = (*selected_index + len - 1) % len;
+                    cx.notify();
+                }
+            }
             TextInputEvent::Submitted => {
                 this.execute_selected_palette_action(cx);
             }
+            _ => {}
         })
         .detach();
 
@@ -413,12 +548,19 @@ impl CrateRunApp {
             snippet_body_input,
             doctor_checks: Vec::new(),
             loading_doctor: false,
+            doctor_last_run: None,
             update_check_enabled: false,
             update_result: None,
             show_advanced_settings: false,
             adv_deps_enabled: false,
             adv_plugins_enabled: false,
             adv_ai_enabled: false,
+            ai_protocol: "openai_compatible".to_string(),
+            ai_endpoint_input,
+            ai_model_input,
+            ai_api_key_input,
+            ai_has_api_key: false,
+            ai_url_warning: None,
             modal: None,
             import_url_input,
             import_name_input,
@@ -486,6 +628,15 @@ impl CrateRunApp {
         self.import_name_input.update(cx, |i, cx| {
             i.set_placeholder(tr(loc, "import.name_placeholder"), cx)
         });
+        self.ai_endpoint_input.update(cx, |i, cx| {
+            i.set_placeholder(tr(loc, "settings.ai.endpoint_placeholder"), cx)
+        });
+        self.ai_model_input.update(cx, |i, cx| {
+            i.set_placeholder(tr(loc, "settings.ai.model_placeholder"), cx)
+        });
+        self.ai_api_key_input.update(cx, |i, cx| {
+            i.set_placeholder(tr(loc, "settings.ai.api_key_placeholder"), cx)
+        });
         self.palette_input.update(cx, |i, cx| {
             i.set_placeholder(tr(loc, "palette.placeholder"), cx)
         });
@@ -497,11 +648,32 @@ impl CrateRunApp {
         tone: ToastTone,
         cx: &mut Context<Self>,
     ) {
+        self.push_toast_with_detail(message, None, tone, cx);
+    }
+
+    pub fn push_error_toast(&mut self, err: &IpcCallError, cx: &mut Context<Self>) {
+        let detail = if err.technical_detail.trim().is_empty() {
+            None
+        } else {
+            Some(err.technical_detail.clone())
+        };
+        self.push_toast_with_detail(err.summary.clone(), detail, ToastTone::Error, cx);
+    }
+
+    pub fn push_toast_with_detail(
+        &mut self,
+        message: impl Into<String>,
+        detail: Option<String>,
+        tone: ToastTone,
+        cx: &mut Context<Self>,
+    ) {
         let id = self.next_toast_id;
         self.next_toast_id += 1;
+        let ttl_secs = if detail.is_some() { 12 } else { 5 };
         self.toasts.push(ToastNotice {
             id,
             message: message.into(),
+            detail,
             tone,
         });
         if self.toasts.len() > 3 {
@@ -509,13 +681,20 @@ impl CrateRunApp {
         }
         cx.notify();
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(5)).await;
+            cx.background_executor()
+                .timer(Duration::from_secs(ttl_secs))
+                .await;
             let _ = this.update(cx, |app, cx| {
                 app.toasts.retain(|t| t.id != id);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    pub fn open_error_detail(&mut self, summary: String, detail: String, cx: &mut Context<Self>) {
+        self.modal = Some(ModalKind::ErrorDetail { summary, detail });
+        cx.notify();
     }
 
     pub fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -535,7 +714,14 @@ impl CrateRunApp {
                     let motion = get_setting("ui.reduced_motion", loc);
                     let upd = get_setting("update_check_enabled", loc);
                     let onboarded = get_setting("ui.onboarding_done", loc);
-                    (lang, theme, scale, motion, upd, onboarded)
+                    let p2_deps = get_setting("p2.deps", loc);
+                    let p2_plugins = get_setting("p2.plugins", loc);
+                    let p2_ai = get_setting("p2.ai", loc);
+                    let ai_cfg = get_ai_config(loc).ok();
+                    (
+                        lang, theme, scale, motion, upd, onboarded, p2_deps, p2_plugins, p2_ai,
+                        ai_cfg,
+                    )
                 })
                 .await;
 
@@ -563,6 +749,25 @@ impl CrateRunApp {
                 }
                 if let Some(raw) = fetched.4 {
                     app.update_check_enabled = raw.trim() == "true";
+                }
+                if let Some(raw) = fetched.6 {
+                    app.adv_deps_enabled = raw.trim() == "true";
+                }
+                if let Some(raw) = fetched.7 {
+                    app.adv_plugins_enabled = raw.trim() == "true";
+                }
+                if let Some(raw) = fetched.8 {
+                    app.adv_ai_enabled = raw.trim() == "true";
+                }
+                if let Some(ai) = fetched.9 {
+                    app.ai_protocol = ai.protocol;
+                    app.ai_has_api_key = ai.has_api_key;
+                    let url = ai.base_url;
+                    let model = ai.model;
+                    app.ai_endpoint_input
+                        .update(cx, |i, cx| i.set_value(url, cx));
+                    app.ai_model_input
+                        .update(cx, |i, cx| i.set_value(model, cx));
                 }
                 app.sync_appearance_global(cx);
                 app.sync_input_placeholders(cx);
@@ -847,7 +1052,7 @@ impl CrateRunApp {
                         app.rebuild_log_filter(cx);
                     }
                     Err(err) => {
-                        app.push_toast(err.summary, ToastTone::Error, cx);
+                        app.push_error_toast(&err, cx);
                     }
                 }
                 cx.notify();
@@ -915,7 +1120,7 @@ impl CrateRunApp {
                     app.refresh_snapshot(cx);
                     app.reload_active_workspace(cx);
                 }
-                Err(err) => app.push_toast(err.summary, ToastTone::Error, cx),
+                Err(err) => app.push_error_toast(&err, cx),
             });
         })
         .detach();
@@ -1015,7 +1220,7 @@ impl CrateRunApp {
                             app.reload_active_workspace(cx);
                             app.open_run_preview(pid, "host".to_string(), cx);
                         }
-                        Err(err) => app.push_toast(err.summary, ToastTone::Error, cx),
+                        Err(err) => app.push_error_toast(&err, cx),
                     });
                 })
                 .detach();
@@ -1040,7 +1245,7 @@ impl CrateRunApp {
                             app.reload_active_workspace(cx);
                             app.push_toast(tr(loc, "action.confirm"), ToastTone::Warning, cx);
                         }
-                        Err(err) => app.push_toast(err.summary, ToastTone::Error, cx),
+                        Err(err) => app.push_error_toast(&err, cx),
                     });
                 })
                 .detach();
@@ -1126,7 +1331,7 @@ impl CrateRunApp {
                             cx,
                         );
                     }
-                    Err(err) => app.push_toast(err.summary, ToastTone::Error, cx),
+                    Err(err) => app.push_error_toast(&err, cx),
                 }
                 app.refresh_snapshot(cx);
                 app.reload_active_workspace(cx);
@@ -1151,7 +1356,7 @@ impl CrateRunApp {
                     app.fs_entries = entries;
                     cx.notify();
                 }
-                Err(err) => app.push_toast(err.summary, ToastTone::Error, cx),
+                Err(err) => app.push_error_toast(&err, cx),
             });
         })
         .detach();
@@ -1189,7 +1394,7 @@ impl CrateRunApp {
                     app.fs_selected_file = Some(file);
                     cx.notify();
                 }
-                Err(err) => app.push_toast(err.summary, ToastTone::Error, cx),
+                Err(err) => app.push_error_toast(&err, cx),
             });
         })
         .detach();
@@ -1202,6 +1407,68 @@ impl CrateRunApp {
             self.fs_line_input.update(cx, |i, cx| i.set_value(val, cx));
             cx.notify();
         }
+    }
+
+    pub fn select_fs_editor_line_focus(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_fs_editor_line(ix, cx);
+        if self.fs_editing {
+            let fh = self.fs_line_input.focus_handle(cx);
+            window.focus(&fh);
+        }
+    }
+
+    pub fn enter_fs_edit_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.fs_editing = true;
+        self.fs_confirm_exec_save = false;
+        let idx = self
+            .fs_editor_selected_line
+            .min(self.fs_editor_lines.len().saturating_sub(1));
+        self.select_fs_editor_line_focus(idx, window, cx);
+    }
+
+    pub fn format_active_file(&mut self, cx: &mut Context<Self>) {
+        let lang = self
+            .fs_selected_file
+            .as_ref()
+            .map(|f| detect_language(&f.path))
+            .unwrap_or(crate::syntax::SyntaxLang::Plain);
+        let formatted = try_format_lines(lang, &self.fs_editor_lines);
+        self.fs_editor_lines = if formatted.is_empty() {
+            vec![String::new()]
+        } else {
+            formatted
+        };
+        let idx = self
+            .fs_editor_selected_line
+            .min(self.fs_editor_lines.len().saturating_sub(1));
+        self.select_fs_editor_line(idx, cx);
+        self.push_toast(tr(self.locale, "files.formatted"), ToastTone::Neutral, cx);
+    }
+
+    pub fn select_config_line(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix < self.config_lines.len() {
+            self.config_selected_line = ix;
+            let val = self.config_lines[ix].clone();
+            self.config_line_input
+                .update(cx, |i, cx| i.set_value(val, cx));
+            cx.notify();
+        }
+    }
+
+    pub fn select_config_line_focus(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_config_line(ix, cx);
+        let fh = self.config_line_input.focus_handle(cx);
+        window.focus(&fh);
     }
 
     pub fn save_active_file(&mut self, cx: &mut Context<Self>) {
@@ -1243,7 +1510,7 @@ impl CrateRunApp {
                     app.open_fs_file(path, cx);
                     app.reload_active_workspace(cx);
                 }
-                Err(err) => app.push_toast(err.summary, ToastTone::Error, cx),
+                Err(err) => app.push_error_toast(&err, cx),
             });
         })
         .detach();
@@ -1285,7 +1552,7 @@ impl CrateRunApp {
                     }
                     app.push_toast(tr(loc, "action.create"), ToastTone::Trusted, cx);
                 }
-                Err(err) => app.push_toast(err.summary, ToastTone::Error, cx),
+                Err(err) => app.push_error_toast(&err, cx),
             });
         })
         .detach();
@@ -1312,7 +1579,7 @@ impl CrateRunApp {
                     app.fs_search_results = matches;
                     cx.notify();
                 }
-                Err(err) => app.push_toast(err.summary, ToastTone::Error, cx),
+                Err(err) => app.push_error_toast(&err, cx),
             });
         })
         .detach();
@@ -1338,7 +1605,7 @@ impl CrateRunApp {
                     app.push_toast(format!("commit {hash}"), ToastTone::Trusted, cx);
                     app.reload_active_workspace(cx);
                 }
-                Err(err) => app.push_toast(err.summary, ToastTone::Error, cx),
+                Err(err) => app.push_error_toast(&err, cx),
             });
         })
         .detach();
@@ -1373,7 +1640,7 @@ impl CrateRunApp {
                     app.refresh_snapshot(cx);
                     app.reload_active_workspace(cx);
                 }
-                Err(err) => app.push_toast(err.summary, ToastTone::Error, cx),
+                Err(err) => app.push_error_toast(&err, cx),
             });
         })
         .detach();
@@ -1396,7 +1663,7 @@ impl CrateRunApp {
                 .await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok(()) => app.push_toast(tr(loc, "project.open_editor"), ToastTone::Neutral, cx),
-                Err(err) => app.push_toast(err.summary, ToastTone::Error, cx),
+                Err(err) => app.push_error_toast(&err, cx),
             });
         })
         .detach();
@@ -1415,7 +1682,7 @@ impl CrateRunApp {
                     app.config_validation = Some(report);
                     cx.notify();
                 }
-                Err(err) => app.push_toast(err.summary, ToastTone::Error, cx),
+                Err(err) => app.push_error_toast(&err, cx),
             });
         })
         .detach();
@@ -1451,7 +1718,7 @@ impl CrateRunApp {
                     app.config_validation = Some(val);
                     cx.notify();
                 }
-                Err(err) => app.push_toast(err.summary, ToastTone::Error, cx),
+                Err(err) => app.push_error_toast(&err, cx),
             });
         })
         .detach();
@@ -1480,7 +1747,7 @@ impl CrateRunApp {
                     app.push_toast(tr(loc, "secrets.saved"), ToastTone::Trusted, cx);
                     app.reload_active_workspace(cx);
                 }
-                Err(err) => app.push_toast(err.summary, ToastTone::Error, cx),
+                Err(err) => app.push_error_toast(&err, cx),
             });
         })
         .detach();
@@ -1530,7 +1797,7 @@ impl CrateRunApp {
                     }
                     cx.notify();
                 }
-                Err(err) => app.push_toast(err.summary, ToastTone::Error, cx),
+                Err(err) => app.push_error_toast(&err, cx),
             });
         })
         .detach();
@@ -1548,7 +1815,7 @@ impl CrateRunApp {
                     app.selected_snippet = Some(detail);
                     cx.notify();
                 }
-                Err(err) => app.push_toast(err.summary, ToastTone::Error, cx),
+                Err(err) => app.push_error_toast(&err, cx),
             });
         })
         .detach();
@@ -1579,13 +1846,17 @@ impl CrateRunApp {
                     app.reload_snippets(cx);
                     app.load_snippet_detail(id, cx);
                 }
-                Err(err) => app.push_toast(err.summary, ToastTone::Error, cx),
+                Err(err) => app.push_error_toast(&err, cx),
             });
         })
         .detach();
     }
 
     pub fn trigger_run_doctor(&mut self, cx: &mut Context<Self>) {
+        self.trigger_run_doctor_with_feedback(false, cx);
+    }
+
+    pub fn trigger_run_doctor_with_feedback(&mut self, notify_user: bool, cx: &mut Context<Self>) {
         self.loading_doctor = true;
         let loc = self.locale;
         cx.notify();
@@ -1597,10 +1868,85 @@ impl CrateRunApp {
             let _ = this.update(cx, |app, cx| {
                 app.loading_doctor = false;
                 match res {
-                    Ok(checks) => app.doctor_checks = checks,
-                    Err(err) => app.push_toast(err.summary, ToastTone::Error, cx),
+                    Ok(checks) => {
+                        let ok_cnt = checks.iter().filter(|c| c.status == "ok").count();
+                        let warn_cnt = checks.iter().filter(|c| c.status == "warning").count();
+                        let err_cnt = checks.iter().filter(|c| c.status == "error").count();
+                        let ts = now_utc();
+                        let short_time = ts
+                            .split_once('T')
+                            .map(|(_, t)| t.trim_end_matches('Z').chars().take(8).collect())
+                            .unwrap_or(ts);
+                        app.doctor_last_run = Some(short_time);
+                        app.doctor_checks = checks;
+                        if notify_user {
+                            let tone = if err_cnt > 0 {
+                                ToastTone::Error
+                            } else if warn_cnt > 0 {
+                                ToastTone::Warning
+                            } else {
+                                ToastTone::Trusted
+                            };
+                            let msg = match loc {
+                                Locale::Id => format!(
+                                    "{}: {ok_cnt} ok, {warn_cnt} peringatan, {err_cnt} galat",
+                                    tr(loc, "settings.doctor.done")
+                                ),
+                                Locale::En => format!(
+                                    "{}: {ok_cnt} ok, {warn_cnt} warning, {err_cnt} error",
+                                    tr(loc, "settings.doctor.done")
+                                ),
+                            };
+                            app.push_toast(msg, tone, cx);
+                        }
+                    }
+                    Err(err) => app.push_error_toast(&err, cx),
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn trigger_save_ai_config(&mut self, clear_key: bool, cx: &mut Context<Self>) {
+        let protocol = self.ai_protocol.clone();
+        let base_url = self.ai_endpoint_input.read(cx).value().trim().to_string();
+        let model = self.ai_model_input.read(cx).value().trim().to_string();
+        let raw_key = self.ai_api_key_input.read(cx).value().trim().to_string();
+        let api_key = if clear_key || raw_key.is_empty() {
+            None
+        } else {
+            Some(raw_key)
+        };
+        self.ai_api_key_input.update(cx, |i, cx| i.clear(cx));
+        let loc = self.locale;
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    save_ai_config(
+                        &protocol,
+                        &base_url,
+                        &model,
+                        api_key.as_deref(),
+                        clear_key,
+                        loc,
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(saved) => {
+                    app.ai_has_api_key = saved.has_api_key;
+                    app.ai_url_warning = saved.warning;
+                    let key = if clear_key {
+                        "settings.ai.key_cleared"
+                    } else {
+                        "settings.ai.saved"
+                    };
+                    app.push_toast(tr(loc, key), ToastTone::Trusted, cx);
+                    cx.notify();
+                }
+                Err(err) => app.push_error_toast(&err, cx),
             });
         })
         .detach();
@@ -1628,7 +1974,7 @@ impl CrateRunApp {
                     app.update_result = Some(info);
                     cx.notify();
                 }
-                Err(err) => app.push_toast(err.summary, ToastTone::Error, cx),
+                Err(err) => app.push_error_toast(&err, cx),
             });
         })
         .detach();
@@ -1654,7 +2000,7 @@ impl CrateRunApp {
                             app.push_toast(tr(loc, "action.delete"), ToastTone::Neutral, cx);
                             app.refresh_snapshot(cx);
                         }
-                        Err(err) => app.push_toast(err.summary, ToastTone::Error, cx),
+                        Err(err) => app.push_error_toast(&err, cx),
                     });
                 })
                 .detach();
@@ -1673,7 +2019,7 @@ impl CrateRunApp {
                             app.navigate_fs_dir(cur, cx);
                             app.push_toast(tr(loc, "action.delete"), ToastTone::Neutral, cx);
                         }
-                        Err(err) => app.push_toast(err.summary, ToastTone::Error, cx),
+                        Err(err) => app.push_error_toast(&err, cx),
                     });
                 })
                 .detach();
@@ -1689,7 +2035,7 @@ impl CrateRunApp {
                             app.push_toast(tr(loc, "daemon.disconnected"), ToastTone::Warning, cx);
                             app.refresh_snapshot(cx);
                         }
-                        Err(err) => app.push_toast(err.summary, ToastTone::Error, cx),
+                        Err(err) => app.push_error_toast(&err, cx),
                     });
                 })
                 .detach();
@@ -1803,7 +2149,7 @@ impl CrateRunApp {
             }
             "doctor" => {
                 self.screen = Screen::Settings;
-                self.trigger_run_doctor(cx);
+                self.trigger_run_doctor_with_feedback(true, cx);
             }
             "onboarding" => {
                 self.modal = Some(ModalKind::Onboarding { step: 1 });

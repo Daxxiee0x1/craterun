@@ -677,6 +677,7 @@ pub fn render_toast_stack(
     ty: TypeScale,
     cx: &mut Context<CrateRunApp>,
 ) -> Div {
+    let loc = app.locale;
     let mut stack = div()
         .absolute()
         .bottom(px(56.0))
@@ -684,10 +685,13 @@ pub fn render_toast_stack(
         .flex()
         .flex_col()
         .gap_2()
-        .max_w(px(420.0));
+        .w(px(440.0))
+        .max_w_full();
 
     for toast in &app.toasts {
         let tid = toast.id;
+        let summary_for_detail = toast.message.clone();
+        let detail_opt = toast.detail.clone();
         let (fg, bg, border) = match toast.tone {
             ToastTone::Neutral => (pal.text_primary, pal.surface, pal.border_control),
             ToastTone::Trusted => (pal.trusted, pal.trusted_bg, pal.trusted_border),
@@ -696,6 +700,7 @@ pub fn render_toast_stack(
         };
         stack = stack.child(
             div()
+                .w_full()
                 .px_3()
                 .py_2()
                 .rounded(px(8.0))
@@ -707,23 +712,52 @@ pub fn render_toast_stack(
                 .flex()
                 .items_start()
                 .justify_between()
-                .gap_3()
+                .gap_2()
                 .child(div().flex_1().min_w_0().child(toast.message.clone()))
                 .child(
                     div()
-                        .id(("toast-dismiss", tid as usize))
                         .flex_shrink_0()
-                        .size(px(24.0))
-                        .rounded(px(4.0))
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(pal.surface_hover))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.dismiss_toast(tid, cx);
-                        }))
-                        .child(icon_svg("icons/close.svg", 14.0, fg)),
+                        .gap_1()
+                        .when_some(detail_opt, |el, det| {
+                            let sum = summary_for_detail.clone();
+                            el.child(
+                                div()
+                                    .id(("toast-detail", tid as usize))
+                                    .px_2()
+                                    .py(px(3.0))
+                                    .rounded(px(5.0))
+                                    .border_1()
+                                    .border_color(border)
+                                    .bg(pal.bg)
+                                    .text_color(fg)
+                                    .text_size(px(ty.meta))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(pal.surface_hover))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.dismiss_toast(tid, cx);
+                                        this.open_error_detail(sum.clone(), det.clone(), cx);
+                                    }))
+                                    .child(tr(loc, "toast.details")),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id(("toast-dismiss", tid as usize))
+                                .size(px(24.0))
+                                .rounded(px(4.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(pal.surface_hover))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.dismiss_toast(tid, cx);
+                                }))
+                                .child(icon_svg("icons/close.svg", 14.0, fg)),
+                        ),
                 ),
         );
     }

@@ -20,6 +20,7 @@ pub enum ToastTone {
 pub struct ToastNotice {
     pub id: u64,
     pub message: String,
+    pub detail: Option<String>,
     pub tone: ToastTone,
 }
 
@@ -73,6 +74,7 @@ pub fn notice_card(
     text_col = text_col.child(div().text_size(px(ty.meta)).text_color(fg).child(body));
 
     div()
+        .w_full()
         .p_3()
         .rounded(px(6.0))
         .border_1()

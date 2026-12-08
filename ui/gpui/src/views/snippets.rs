@@ -6,6 +6,7 @@ use crate::assets::icon_svg;
 use crate::components::ui::{
     inset_card, primary_button, secondary_button, surface_card, trust_badge,
 };
+use crate::syntax::{detect_language, render_highlighted_line};
 use crate::theme::{Palette, TypeScale};
 
 pub fn render_snippets(
@@ -343,17 +344,40 @@ pub fn render_snippets(
                         ty,
                     ))),
             )
-            .child(
-                inset_card(pal)
+            .child({
+                let lang = detect_language(&detail.snippet.language);
+                let mut code_box = inset_card(pal)
                     .id("snippet-body-scroll")
                     .flex_1()
                     .overflow_y_scroll()
                     .p_4()
                     .font_family("IBM Plex Mono")
                     .text_size(px(ty.meta))
-                    .text_color(pal.text_primary)
-                    .child(detail.body.clone()),
-            )
+                    .gap(px(2.0));
+                for (ln_ix, ln) in detail.body.lines().enumerate() {
+                    code_box = code_box.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .w(px(32.0))
+                                    .flex_shrink_0()
+                                    .text_color(pal.text_muted)
+                                    .child(format!("{:>3}", ln_ix + 1)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(render_highlighted_line(lang, ln, pal)),
+                            ),
+                    );
+                }
+                code_box
+            })
     } else {
         surface_card(pal)
             .flex_1()

@@ -4,6 +4,7 @@ mod app_state;
 mod assets;
 mod components;
 mod ipc_client;
+mod syntax;
 mod theme;
 mod validation;
 mod views;

@@ -17,6 +17,8 @@ actions!(
         Delete,
         Left,
         Right,
+        MoveUp,
+        MoveDown,
         SelectLeft,
         SelectRight,
         SelectAll,
@@ -44,6 +46,8 @@ pub fn bind_input_keys(cx: &mut App) {
         KeyBinding::new("delete", Delete, ctx),
         KeyBinding::new("left", Left, ctx),
         KeyBinding::new("right", Right, ctx),
+        KeyBinding::new("up", MoveUp, ctx),
+        KeyBinding::new("down", MoveDown, ctx),
         KeyBinding::new("shift-left", SelectLeft, ctx),
         KeyBinding::new("shift-right", SelectRight, ctx),
         KeyBinding::new("ctrl-a", SelectAll, ctx),
@@ -64,6 +68,9 @@ pub fn bind_input_keys(cx: &mut App) {
 pub enum TextInputEvent {
     Changed(String),
     Submitted,
+    MoveUp,
+    MoveDown,
+    BackspaceAtStart,
 }
 
 pub struct TextInput {
@@ -72,6 +79,7 @@ pub struct TextInput {
     placeholder: SharedString,
     masked: bool,
     monospace: bool,
+    inline: bool,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -95,6 +103,7 @@ impl TextInput {
             placeholder: placeholder.into(),
             masked,
             monospace,
+            inline: false,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -104,8 +113,32 @@ impl TextInput {
         }
     }
 
+    pub fn with_inline(mut self, inline: bool) -> Self {
+        self.inline = inline;
+        self
+    }
+
     pub fn value(&self) -> &str {
         &self.content
+    }
+
+    pub fn cursor_byte_offset(&self) -> usize {
+        self.cursor_offset()
+    }
+
+    pub fn set_value_with_cursor(
+        &mut self,
+        value: impl Into<String>,
+        cursor: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.content = value.into();
+        let pos = self.clamp_boundary(cursor);
+        self.selected_range = pos..pos;
+        self.selection_reversed = false;
+        self.marked_range = None;
+        cx.emit(TextInputEvent::Changed(self.content.clone()));
+        cx.notify();
     }
 
     pub fn set_placeholder(
@@ -183,7 +216,19 @@ impl TextInput {
         self.move_to(self.content.len(), cx);
     }
 
+    fn move_up(&mut self, _: &MoveUp, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(TextInputEvent::MoveUp);
+    }
+
+    fn move_down(&mut self, _: &MoveDown, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(TextInputEvent::MoveDown);
+    }
+
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_range.is_empty() && self.selected_range.start == 0 {
+            cx.emit(TextInputEvent::BackspaceAtStart);
+            return;
+        }
         if self.selected_range.is_empty() {
             self.select_to(self.prev_char_boundary(self.cursor_offset()), cx);
         }
@@ -721,28 +766,49 @@ impl Render for TextInput {
         let pal = Palette::for_mode(appearance.theme);
         let ty = TypeScale::for_scale(appearance.scale);
         let focused = self.focus_handle.is_focused(window);
-        let lh = (ty.body * 1.45).max(20.0);
+        let (font_px, lh) = if self.inline {
+            (ty.meta, (ty.meta * 1.35).max(18.0))
+        } else {
+            (ty.body, (ty.body * 1.45).max(20.0))
+        };
 
-        let mut el = div()
-            .flex()
-            .items_center()
-            .min_w_0()
-            .min_h(px(40.0))
-            .px_3()
-            .py_1()
-            .rounded(px(6.0))
-            .bg(pal.bg)
-            .border(px(if focused { 2.0 } else { 1.0 }))
-            .border_color(if focused {
-                pal.focus_ring
-            } else {
-                pal.border_control
-            })
-            .when(!focused, |d| {
-                d.hover(move |s| s.border_color(pal.text_secondary))
-            })
+        let mut el = if self.inline {
+            div()
+                .flex()
+                .items_center()
+                .w_full()
+                .min_w_0()
+                .min_h(px(24.0))
+                .px_1()
+                .py_0()
+                .rounded(px(3.0))
+                .bg(pal.surface_hover)
+                .border_1()
+                .border_color(if focused { pal.focus_ring } else { pal.divider })
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .min_w_0()
+                .min_h(px(40.0))
+                .px_3()
+                .py_1()
+                .rounded(px(6.0))
+                .bg(pal.bg)
+                .border(px(if focused { 2.0 } else { 1.0 }))
+                .border_color(if focused {
+                    pal.focus_ring
+                } else {
+                    pal.border_control
+                })
+                .when(!focused, |d| {
+                    d.hover(move |s| s.border_color(pal.text_secondary))
+                })
+        };
+
+        el = el
             .text_color(pal.text_primary)
-            .text_size(px(ty.body))
+            .text_size(px(font_px))
             .line_height(px(lh))
             .key_context("CrateRunTextInput")
             .track_focus(&self.focus_handle)
@@ -751,6 +817,8 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))
             .on_action(cx.listener(Self::right))
+            .on_action(cx.listener(Self::move_up))
+            .on_action(cx.listener(Self::move_down))
             .on_action(cx.listener(Self::select_left))
             .on_action(cx.listener(Self::select_right))
             .on_action(cx.listener(Self::select_all))
