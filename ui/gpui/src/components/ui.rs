@@ -20,6 +20,7 @@ pub enum ToastTone {
 pub struct ToastNotice {
     pub id: u64,
     pub message: String,
+    pub detail: Option<String>,
     pub tone: ToastTone,
 }
 

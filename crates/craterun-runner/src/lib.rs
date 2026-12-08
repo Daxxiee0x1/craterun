@@ -329,7 +329,12 @@ impl RunnerState {
                 (prog, rest, env_all)
             };
 
-            let mut cmd = Command::new(&program);
+            let resolved_program = if isolation == IsolationLevel::HostEnv {
+                craterun_os::resolve_host_program(&program)
+            } else {
+                program.clone()
+            };
+            let mut cmd = Command::new(&resolved_program);
             cmd.args(&args)
                 .current_dir(&workdir)
                 .envs(&extra_env)

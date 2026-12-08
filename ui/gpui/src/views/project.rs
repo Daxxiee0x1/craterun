@@ -8,6 +8,7 @@ use crate::components::ui::{
     danger_button, isolation_badge, play_stop_button, primary_button, secondary_button,
     skeleton_rows, trust_badge,
 };
+use crate::syntax::{SyntaxLang, detect_language, render_highlighted_line};
 use crate::theme::{Palette, TypeScale};
 
 pub fn render_project_view(
@@ -498,12 +499,18 @@ fn render_terminal_tab(
                     .bg(pal.warning_bg)
                     .text_color(pal.warning)
                     .text_size(px(ty.meta))
+                    .w_full()
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(tr(loc, "console.sensitive_warning"))
-                    .child(secondary_button(
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(tr(loc, "console.sensitive_warning")),
+                    )
+                    .child(div().flex_shrink_0().child(secondary_button(
                         "log-copy-warn-ok",
                         "OK",
                         false,
@@ -514,7 +521,7 @@ fn render_terminal_tab(
                             this.log_copy_warning = false;
                             cx.notify();
                         }),
-                    )),
+                    ))),
             )
         })
         // Daemon stderr diagnosis guidance (if present)
@@ -1085,6 +1092,24 @@ fn render_files_tab(
                                     } else {
                                         tr(loc, "files.mode_read")
                                     }),
+                            )
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .border_1()
+                                    .border_color(pal.divider)
+                                    .bg(pal.bg)
+                                    .font_family("IBM Plex Mono")
+                                    .text_size(px(ty.meta))
+                                    .text_color(pal.text_muted)
+                                    .child(format!(
+                                        "{} · Ln {}/{}",
+                                        detect_language(&file.path).label(),
+                                        (app.fs_editor_selected_line + 1).min(line_count.max(1)),
+                                        line_count
+                                    )),
                             ),
                     )
                     .child(
@@ -1100,10 +1125,8 @@ fn render_files_tab(
                                     true,
                                     pal,
                                     ty,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.fs_editing = true;
-                                        this.fs_confirm_exec_save = false;
-                                        cx.notify();
+                                    cx.listener(|this, _, window, cx| {
+                                        this.enter_fs_edit_mode(window, cx);
                                     }),
                                 ))
                                 .child(danger_button(
@@ -1124,17 +1147,28 @@ fn render_files_tab(
                             })
                             .when(is_editing, |el| {
                                 el.child(secondary_button(
+                                    "fs-format-btn",
+                                    tr(loc, "files.format_btn"),
+                                    false,
+                                    true,
+                                    pal,
+                                    ty,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.format_active_file(cx);
+                                    }),
+                                ))
+                                .child(secondary_button(
                                     "fs-add-line",
                                     tr(loc, "files.add_line"),
                                     false,
                                     true,
                                     pal,
                                     ty,
-                                    cx.listener(|this, _, _, cx| {
+                                    cx.listener(|this, _, window, cx| {
                                         let next_idx = (this.fs_editor_selected_line + 1)
                                             .min(this.fs_editor_lines.len());
                                         this.fs_editor_lines.insert(next_idx, String::new());
-                                        this.select_fs_editor_line(next_idx, cx);
+                                        this.select_fs_editor_line_focus(next_idx, window, cx);
                                     }),
                                 ))
                                 .child(secondary_button(
@@ -1185,10 +1219,11 @@ fn render_files_tab(
                             }),
                     ),
             )
-            // Execution-affecting file warning banner (FR-42, S-12)
+            // Execution-affecting file warning banner
             .when(affects_exec, |el| {
                 el.child(
                     div()
+                        .w_full()
                         .px_4()
                         .py_2()
                         .border_b_1()
@@ -1199,9 +1234,15 @@ fn render_files_tab(
                         .flex()
                         .items_start()
                         .gap_2()
-                        .child(icon_svg("icons/untrusted.svg", 16.0, pal.warning))
+                        .child(div().flex_shrink_0().pt(px(2.0)).child(icon_svg(
+                            "icons/untrusted.svg",
+                            16.0,
+                            pal.warning,
+                        )))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
                                 .flex_col()
                                 .child(
@@ -1213,10 +1254,11 @@ fn render_files_tab(
                         ),
                 )
             })
-            // Active line editor bar when editing
+            // Compact inline editing hint bar
             .when(is_editing && !file.is_binary, |el| {
                 el.child(
                     div()
+                        .w_full()
                         .px_4()
                         .py_2()
                         .border_b_1()
@@ -1227,17 +1269,9 @@ fn render_files_tab(
                         .gap_1()
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap_3()
-                                .child(
-                                    div()
-                                        .font_family("IBM Plex Mono")
-                                        .text_size(px(ty.meta))
-                                        .text_color(pal.sandbox)
-                                        .child(format!("L{}", app.fs_editor_selected_line + 1)),
-                                )
-                                .child(div().flex_1().child(app.fs_line_input.clone())),
+                                .text_size(px(ty.meta))
+                                .text_color(pal.text_secondary)
+                                .child(tr(loc, "files.inline_hint")),
                         )
                         .child(
                             div()
@@ -1247,7 +1281,7 @@ fn render_files_tab(
                         ),
                 )
             })
-            // File body: binary guard or virtualized line viewer
+            // File body: binary guard or virtualized VS Code-style syntax-highlighted inline editor
             .child(if file.is_binary {
                 div()
                     .flex_1()
@@ -1272,6 +1306,8 @@ fn render_files_tab(
                             .child(tr(loc, "files.binary_desc")),
                     )
             } else {
+                let file_lang = detect_language(&file.path);
+                let editor_row_h = (ty.line_height + 6.0).max(28.0);
                 div().flex_1().overflow_hidden().bg(pal.bg).child(
                     uniform_list(
                         "project-file-lines",
@@ -1283,33 +1319,50 @@ fn render_files_tab(
                                     this.fs_editor_lines.get(ix).cloned().unwrap_or_default();
                                 let active_line =
                                     this.fs_editing && ix == this.fs_editor_selected_line;
-                                items.push(
-                                    div()
-                                        .id(("fline", ix))
-                                        .h(px(ty.line_height))
-                                        .px_3()
-                                        .flex()
-                                        .items_center()
-                                        .gap_3()
-                                        .font_family("IBM Plex Mono")
-                                        .text_size(px(ty.meta))
-                                        .bg(if active_line {
-                                            pal.surface_hover
-                                        } else {
-                                            pal.bg
-                                        })
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.select_fs_editor_line(ix, cx);
-                                        }))
-                                        .child(
-                                            div()
-                                                .w(px(44.0))
-                                                .text_color(pal.text_muted)
-                                                .child(format!("{:>5}", ix + 1)),
-                                        )
-                                        .child(div().text_color(pal.text_primary).child(text)),
-                                );
+                                let mut row = div()
+                                    .id(("fline", ix))
+                                    .w_full()
+                                    .h(px(editor_row_h))
+                                    .px_3()
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .font_family("IBM Plex Mono")
+                                    .text_size(px(ty.meta))
+                                    .bg(if active_line {
+                                        pal.surface_hover
+                                    } else {
+                                        pal.bg
+                                    })
+                                    .hover(move |s| s.bg(pal.surface_hover))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.select_fs_editor_line_focus(ix, window, cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .w(px(44.0))
+                                            .flex_shrink_0()
+                                            .text_color(if active_line {
+                                                pal.sandbox
+                                            } else {
+                                                pal.text_muted
+                                            })
+                                            .child(format!("{:>5}", ix + 1)),
+                                    );
+                                if active_line {
+                                    row = row.child(
+                                        div().flex_1().min_w_0().child(this.fs_line_input.clone()),
+                                    );
+                                } else {
+                                    row =
+                                        row.child(
+                                            div().flex_1().min_w_0().overflow_hidden().child(
+                                                render_highlighted_line(file_lang, &text, pal),
+                                            ),
+                                        );
+                                }
+                                items.push(row);
                             }
                             items
                         }),
@@ -1479,21 +1532,8 @@ fn render_config_tab(
                         )),
                 ),
         )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .font_family("IBM Plex Mono")
-                        .text_size(px(ty.meta))
-                        .text_color(pal.sandbox)
-                        .child(format!("L{}", app.config_selected_line + 1)),
-                )
-                .child(div().flex_1().child(app.config_line_input.clone())),
-        )
-        .child(
+        .child({
+            let cfg_row_h = (ty.line_height + 6.0).max(28.0);
             div()
                 .flex_1()
                 .overflow_hidden()
@@ -1510,44 +1550,55 @@ fn render_config_tab(
                             for ix in range {
                                 let text = this.config_lines.get(ix).cloned().unwrap_or_default();
                                 let active = ix == this.config_selected_line;
-                                out.push(
-                                    div()
-                                        .id(("cfgline", ix))
-                                        .h(px(ty.line_height))
-                                        .px_3()
-                                        .flex()
-                                        .items_center()
-                                        .gap_3()
-                                        .font_family("IBM Plex Mono")
-                                        .text_size(px(ty.meta))
-                                        .bg(if active { pal.surface_hover } else { pal.bg })
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.config_selected_line = ix;
-                                            let v = this
-                                                .config_lines
-                                                .get(ix)
-                                                .cloned()
-                                                .unwrap_or_default();
-                                            this.config_line_input
-                                                .update(cx, |i, cx| i.set_value(v, cx));
-                                            cx.notify();
-                                        }))
-                                        .child(
-                                            div()
-                                                .w(px(36.0))
-                                                .text_color(pal.text_muted)
-                                                .child(format!("{:>3}", ix + 1)),
-                                        )
-                                        .child(div().text_color(pal.text_primary).child(text)),
-                                );
+                                let mut row = div()
+                                    .id(("cfgline", ix))
+                                    .w_full()
+                                    .h(px(cfg_row_h))
+                                    .px_3()
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .font_family("IBM Plex Mono")
+                                    .text_size(px(ty.meta))
+                                    .bg(if active { pal.surface_hover } else { pal.bg })
+                                    .hover(move |s| s.bg(pal.surface_hover))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.select_config_line_focus(ix, window, cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .w(px(36.0))
+                                            .flex_shrink_0()
+                                            .text_color(if active {
+                                                pal.sandbox
+                                            } else {
+                                                pal.text_muted
+                                            })
+                                            .child(format!("{:>3}", ix + 1)),
+                                    );
+                                if active {
+                                    row = row.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(this.config_line_input.clone()),
+                                    );
+                                } else {
+                                    row = row.child(
+                                        div().flex_1().min_w_0().overflow_hidden().child(
+                                            render_highlighted_line(SyntaxLang::Toml, &text, pal),
+                                        ),
+                                    );
+                                }
+                                out.push(row);
                             }
                             out
                         }),
                     )
                     .size_full(),
-                ),
-        )
+                )
+        })
         .when_some(app.config_validation.as_ref(), |el, val| {
             if val.valid {
                 el.child(
@@ -1833,9 +1884,15 @@ fn render_docs_tab(
                 .flex()
                 .items_start()
                 .gap_2()
-                .child(icon_svg("icons/info.svg", 16.0, pal.sandbox))
+                .child(div().flex_shrink_0().pt(px(2.0)).child(icon_svg(
+                    "icons/info.svg",
+                    16.0,
+                    pal.sandbox,
+                )))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap_1()

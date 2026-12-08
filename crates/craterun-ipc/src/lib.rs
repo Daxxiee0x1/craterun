@@ -27,6 +27,7 @@ pub const UI_ONLY_METHODS: &[&str] = &[
     "snippet.create",
     "secret.set",
     "settings.set",
+    "ai.config.set",
     "os.openInEditor",
 ];
 
