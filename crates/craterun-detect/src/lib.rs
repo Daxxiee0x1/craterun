@@ -1077,6 +1077,7 @@ fn is_npm_run_command(command: &[String]) -> bool {
                     && sub == "run"
                     && matches!(script.as_str(), "dev" | "start" | "preview")
         )
+        || matches!(command, [bin, ..] if bin == "npx")
 }
 
 fn node_needs_build_step(pkg: Option<&serde_json::Value>, command: &[String]) -> bool {
@@ -1170,6 +1171,25 @@ pub fn parse_posix_inline_env_script(
     Some((env, argv))
 }
 
+fn wrap_windows_lifted_node_argv(argv: Vec<String>) -> Vec<String> {
+    let Some(first) = argv.first() else {
+        return argv;
+    };
+    let is_runtime = matches!(
+        first.to_ascii_lowercase().as_str(),
+        "node" | "npm" | "npx" | "pnpm" | "yarn" | "bun" | "deno"
+    );
+    if is_runtime || first.contains('/') || first.contains('\\') {
+        argv
+    } else {
+        let mut wrapped = Vec::with_capacity(argv.len() + 2);
+        wrapped.push("npx".into());
+        wrapped.push("--no-install".into());
+        wrapped.extend(argv);
+        wrapped
+    }
+}
+
 fn detect_node_commands(
     root: &Path,
     pkg_json: Option<&serde_json::Value>,
@@ -1196,13 +1216,12 @@ fn detect_node_commands_for_platform(
             let start_str = map.get("start").and_then(|v| v.as_str()).unwrap_or("");
             let dev_str = map.get("dev").and_then(|v| v.as_str());
             if is_windows && script_uses_posix_inline_env(start_str) {
-                if let Some(dev_s) = dev_str.filter(|s| !script_uses_posix_inline_env(s)) {
-                    let _ = dev_s;
+                if dev_str.is_some_and(|s| !script_uses_posix_inline_env(s)) {
                     vec!["npm".into(), "run".into(), "dev".into()]
                 } else if let Some((extracted_env, argv)) = parse_posix_inline_env_script(start_str)
                 {
                     env_map = extracted_env;
-                    argv
+                    wrap_windows_lifted_node_argv(argv)
                 } else {
                     vec!["npm".into(), "start".into()]
                 }
@@ -1215,7 +1234,7 @@ fn detect_node_commands_for_platform(
             if is_windows && script_uses_posix_inline_env(dev_str) {
                 if let Some((extracted_env, argv)) = parse_posix_inline_env_script(dev_str) {
                     env_map = extracted_env;
-                    argv
+                    wrap_windows_lifted_node_argv(argv)
                 } else {
                     vec!["npm".into(), "run".into(), "dev".into()]
                 }
@@ -1224,7 +1243,17 @@ fn detect_node_commands_for_platform(
             }
         }
         Some(map) if map.contains_key("preview") => {
-            vec!["npm".into(), "run".into(), "preview".into()]
+            let prev_str = map.get("preview").and_then(|v| v.as_str()).unwrap_or("");
+            if is_windows && script_uses_posix_inline_env(prev_str) {
+                if let Some((extracted_env, argv)) = parse_posix_inline_env_script(prev_str) {
+                    env_map = extracted_env;
+                    wrap_windows_lifted_node_argv(argv)
+                } else {
+                    vec!["npm".into(), "run".into(), "preview".into()]
+                }
+            } else {
+                vec!["npm".into(), "run".into(), "preview".into()]
+            }
         }
         _ => detect_node_fallback_command(root, pkg_json),
     };
@@ -1635,38 +1664,81 @@ fn extract_digits_version(raw: &str) -> Option<String> {
 }
 
 fn extract_windows_unrecognized_cmd(stderr_text: &str) -> Option<&str> {
-    const MARKER: &str = "is not recognized as an internal or external command";
-    let marker_idx = stderr_text.find(MARKER)?;
-    let prefix = stderr_text[..marker_idx].trim_end();
-    for quote in ['\'', '"'] {
-        if let Some(without_end) = prefix.strip_suffix(quote) {
-            if let Some(start) = without_end.rfind(quote) {
-                let name = without_end[start + 1..].trim();
-                if !name.is_empty() {
-                    return Some(name);
+    const MARKERS: [&str; 2] = [
+        "is not recognized as an internal or external command",
+        "is not recognized as the name of a cmdlet",
+    ];
+    for marker in MARKERS {
+        let Some(marker_idx) = stderr_text.find(marker) else {
+            continue;
+        };
+        let prefix = stderr_text[..marker_idx].trim_end();
+        for quote in ['\'', '"'] {
+            if let Some(without_end) = prefix.strip_suffix(quote) {
+                if let Some(start) = without_end.rfind(quote) {
+                    let name = without_end[start + 1..].trim();
+                    if !name.is_empty() {
+                        return Some(name);
+                    }
                 }
+            }
+        }
+        if let Some(tok) = prefix.split_whitespace().last() {
+            let clean = tok.trim_matches(|c| c == '\'' || c == '"' || c == ':');
+            if !clean.is_empty() {
+                return Some(clean);
             }
         }
     }
     None
 }
 
-fn is_likely_env_var_name(name: &str) -> bool {
-    if name.len() < 2 {
-        return false;
-    }
-    let valid_upper = name.as_bytes()[0].is_ascii_uppercase()
+fn is_uppercase_env_ident(name: &str) -> bool {
+    name.len() >= 2
+        && name.as_bytes()[0].is_ascii_uppercase()
         && name
             .bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
-    if !valid_upper {
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn is_likely_env_var_name(name: &str) -> bool {
+    if !is_uppercase_env_ident(name) {
         return false;
     }
     name.contains('_')
         || matches!(
             name,
-            "PORT" | "HOST" | "DEBUG" | "ENV" | "MODE" | "CI" | "TZ" | "LANG" | "RUSTFLAGS"
+            "PORT"
+                | "HOST"
+                | "DEBUG"
+                | "ENV"
+                | "MODE"
+                | "CI"
+                | "TZ"
+                | "LANG"
+                | "RUSTFLAGS"
+                | "BROWSER"
+                | "HTTPS"
+                | "STAGE"
+                | "PROFILE"
+                | "TARGET"
+                | "DISPLAY"
         )
+}
+
+fn extract_windows_inline_env_var<'a>(stderr_text: &'a str, cmd: &'a str) -> Option<&'a str> {
+    if let Some((lhs, _)) = cmd.split_once('=') {
+        if is_uppercase_env_ident(lhs) {
+            return Some(lhs);
+        }
+    }
+    if is_likely_env_var_name(cmd) {
+        return Some(cmd);
+    }
+    if is_uppercase_env_ident(cmd) && stderr_text.contains(&format!("{cmd}=")) {
+        return Some(cmd);
+    }
+    None
 }
 
 /// Analisis galat deterministik luring untuk memberi langkah perbaikan (UX-12, FR-14).
@@ -1859,7 +1931,8 @@ pub fn diagnose_stderr_for_locale(stderr_text: &str, locale: Locale) -> Vec<Erro
     }
 
     let win_unrecognized = extract_windows_unrecognized_cmd(stderr_text);
-    let win_inline_env_var = win_unrecognized.filter(|cmd| is_likely_env_var_name(cmd));
+    let win_inline_env_var =
+        win_unrecognized.and_then(|cmd| extract_windows_inline_env_var(stderr_text, cmd));
     if let Some(env_var) = win_inline_env_var {
         out.push(ErrorGuidance {
             code: "WINDOWS_INLINE_ENV_SYNTAX".into(),
@@ -2489,6 +2562,26 @@ mod tests {
         assert!(!cli_list
             .iter()
             .any(|g| g.code == "WINDOWS_INLINE_ENV_SYNTAX"));
+
+        let ps_stderr = "NODE_ENV=production : The term 'NODE_ENV=production' is not recognized as the name of a cmdlet, function, script file, or operable program.";
+        let ps_list = diagnose_stderr_for_locale(ps_stderr, Locale::En);
+        assert!(ps_list
+            .iter()
+            .any(|g| g.code == "WINDOWS_INLINE_ENV_SYNTAX"));
+        assert!(!ps_list
+            .iter()
+            .any(|g| g.code == "NODE_DEPS_OR_BUILD_MISSING"));
+        assert!(ps_list[0].title.contains("NODE_ENV"));
+
+        let custom_var_stderr =
+            "> FOO=bar node app.js\n'FOO' is not recognized as an internal or external command,";
+        let custom_list = diagnose_stderr_for_locale(custom_var_stderr, Locale::Id);
+        assert!(custom_list
+            .iter()
+            .any(|g| g.code == "WINDOWS_INLINE_ENV_SYNTAX"));
+        assert!(!custom_list
+            .iter()
+            .any(|g| g.code == "NODE_DEPS_OR_BUILD_MISSING"));
     }
 
     #[test]
@@ -2516,6 +2609,19 @@ mod tests {
         assert_eq!(cmd2, vec!["node", "server/index.js"]);
         assert_eq!(env2.get("NODE_ENV").map(String::as_str), Some("production"));
         assert_eq!(env2.get("PORT").map(String::as_str), Some("3001"));
+
+        // Local npm binaries like tsx are wrapped with npx --no-install so Windows resolves node_modules/.bin.
+        let pkg_local_bin: serde_json::Value =
+            serde_json::from_str(r#"{"scripts":{"dev":"NODE_ENV=development tsx src/index.ts"}}"#)
+                .unwrap();
+        let (install3, cmd3, env3) =
+            detect_node_commands_for_platform(&tmp, Some(&pkg_local_bin), true);
+        assert_eq!(install3, None);
+        assert_eq!(cmd3, vec!["npx", "--no-install", "tsx", "src/index.ts"]);
+        assert_eq!(
+            env3.get("NODE_ENV").map(String::as_str),
+            Some("development")
+        );
         let _ = fs::remove_dir_all(&tmp);
     }
 }

@@ -44,27 +44,32 @@ actions!(
 );
 
 pub fn bind_app_keys(cx: &mut gpui::App) {
-    cx.bind_keys([
-        KeyBinding::new("ctrl-k", OpenPalette, None),
-        KeyBinding::new("cmd-k", OpenPalette, None),
-        KeyBinding::new("ctrl-/", OpenShortcuts, None),
-        KeyBinding::new("cmd-/", OpenShortcuts, None),
-        KeyBinding::new("ctrl-enter", TriggerPreviewRun, None),
-        KeyBinding::new("cmd-enter", TriggerPreviewRun, None),
-        KeyBinding::new("escape", CloseModal, None),
-        KeyBinding::new("tab", FocusNext, None),
-        KeyBinding::new("shift-tab", FocusPrev, None),
-        KeyBinding::new("ctrl-c", CopySelection, None),
-        KeyBinding::new("cmd-c", CopySelection, None),
-        KeyBinding::new("ctrl-s", SaveActive, None),
-        KeyBinding::new("cmd-s", SaveActive, None),
-        KeyBinding::new("ctrl-z", EditorUndo, None),
-        KeyBinding::new("cmd-z", EditorUndo, None),
-        KeyBinding::new("ctrl-y", EditorRedo, None),
-        KeyBinding::new("cmd-y", EditorRedo, None),
-        KeyBinding::new("ctrl-shift-z", EditorRedo, None),
-        KeyBinding::new("cmd-shift-z", EditorRedo, None),
-    ]);
+    cx.bind_keys(app_key_bindings());
+}
+
+pub fn app_key_bindings() -> Vec<KeyBinding> {
+    let app_ctx = Some("CrateRunApp");
+    vec![
+        KeyBinding::new("ctrl-k", OpenPalette, app_ctx),
+        KeyBinding::new("cmd-k", OpenPalette, app_ctx),
+        KeyBinding::new("ctrl-/", OpenShortcuts, app_ctx),
+        KeyBinding::new("cmd-/", OpenShortcuts, app_ctx),
+        KeyBinding::new("ctrl-enter", TriggerPreviewRun, app_ctx),
+        KeyBinding::new("cmd-enter", TriggerPreviewRun, app_ctx),
+        KeyBinding::new("escape", CloseModal, app_ctx),
+        KeyBinding::new("tab", FocusNext, app_ctx),
+        KeyBinding::new("shift-tab", FocusPrev, app_ctx),
+        KeyBinding::new("ctrl-c", CopySelection, app_ctx),
+        KeyBinding::new("cmd-c", CopySelection, app_ctx),
+        KeyBinding::new("ctrl-s", SaveActive, app_ctx),
+        KeyBinding::new("cmd-s", SaveActive, app_ctx),
+        KeyBinding::new("ctrl-z", EditorUndo, app_ctx),
+        KeyBinding::new("cmd-z", EditorUndo, app_ctx),
+        KeyBinding::new("ctrl-y", EditorRedo, app_ctx),
+        KeyBinding::new("cmd-y", EditorRedo, app_ctx),
+        KeyBinding::new("ctrl-shift-z", EditorRedo, app_ctx),
+        KeyBinding::new("cmd-shift-z", EditorRedo, app_ctx),
+    ]
 }
 
 const MAX_DOC_UNDO: usize = 200;
@@ -375,7 +380,8 @@ impl CrateRunApp {
             TextInputEvent::Changed(text) => {
                 let idx = this.fs_editor_selected_line;
                 if this.fs_editor_lines.get(idx).is_some_and(|cur| cur != text) {
-                    this.push_fs_undo_snapshot(cx);
+                    let pre_cursor = this.fs_line_input.read(cx).pre_edit_cursor_byte_offset();
+                    this.push_fs_undo_snapshot_at(pre_cursor);
                     if let Some(line) = this.fs_editor_lines.get_mut(idx) {
                         *line = text.clone();
                     }
@@ -448,7 +454,11 @@ impl CrateRunApp {
             TextInputEvent::Changed(text) => {
                 let idx = this.config_selected_line;
                 if this.config_lines.get(idx).is_some_and(|cur| cur != text) {
-                    this.push_config_undo_snapshot(cx);
+                    let pre_cursor = this
+                        .config_line_input
+                        .read(cx)
+                        .pre_edit_cursor_byte_offset();
+                    this.push_config_undo_snapshot_at(pre_cursor);
                     if let Some(line) = this.config_lines.get_mut(idx) {
                         *line = text.clone();
                     }
@@ -1041,11 +1051,19 @@ impl CrateRunApp {
                             if app.log_lines.len() > 20_000 {
                                 let excess = app.log_lines.len() - 20_000;
                                 app.log_lines.drain(0..excess);
+                                app.log_selection_anchor = None;
+                                app.log_selection_end = None;
+                                app.log_dragging_selection = false;
                             }
                             app.log_next_seq = delta.next_seq;
-                            app.log_guidance = delta.guidance;
-                            app.rebuild_log_filter(cx);
-                            if !app.log_paused && !app.filtered_log_indices.is_empty() {
+                            if !delta.guidance.is_empty() {
+                                app.log_guidance = delta.guidance;
+                            }
+                            app.rebuild_log_filter_inner(cx, false);
+                            let selecting =
+                                app.log_dragging_selection || app.log_selection_anchor.is_some();
+                            if !app.log_paused && !selecting && !app.filtered_log_indices.is_empty()
+                            {
                                 app.console_scroll.scroll_to_item(
                                     app.filtered_log_indices.len().saturating_sub(1),
                                     gpui::ScrollStrategy::Bottom,
@@ -1113,6 +1131,10 @@ impl CrateRunApp {
     }
 
     pub fn rebuild_log_filter(&mut self, cx: &Context<Self>) {
+        self.rebuild_log_filter_inner(cx, true);
+    }
+
+    fn rebuild_log_filter_inner(&mut self, cx: &Context<Self>, clear_selection: bool) {
         let q = self
             .log_search_input
             .read(cx)
@@ -1140,9 +1162,11 @@ impl CrateRunApp {
             })
             .map(|(i, _)| i)
             .collect();
-        self.log_selection_anchor = None;
-        self.log_selection_end = None;
-        self.log_dragging_selection = false;
+        if clear_selection {
+            self.log_selection_anchor = None;
+            self.log_selection_end = None;
+            self.log_dragging_selection = false;
+        }
     }
 
     pub fn open_project(&mut self, project_id: String, tab: ProjectTab, cx: &mut Context<Self>) {
@@ -1595,10 +1619,15 @@ impl CrateRunApp {
     }
 
     pub fn push_fs_undo_snapshot(&mut self, cx: &Context<Self>) {
+        let cursor = self.fs_line_input.read(cx).cursor_byte_offset();
+        self.push_fs_undo_snapshot_at(cursor);
+    }
+
+    fn push_fs_undo_snapshot_at(&mut self, cursor: usize) {
         let snap = EditorDocSnapshot {
             lines: self.fs_editor_lines.clone(),
             selected_line: self.fs_editor_selected_line,
-            cursor: self.fs_line_input.read(cx).cursor_byte_offset(),
+            cursor,
         };
         if self.fs_undo_stack.len() >= MAX_DOC_UNDO {
             self.fs_undo_stack.remove(0);
@@ -1676,10 +1705,15 @@ impl CrateRunApp {
     }
 
     pub fn push_config_undo_snapshot(&mut self, cx: &Context<Self>) {
+        let cursor = self.config_line_input.read(cx).cursor_byte_offset();
+        self.push_config_undo_snapshot_at(cursor);
+    }
+
+    fn push_config_undo_snapshot_at(&mut self, cursor: usize) {
         let snap = EditorDocSnapshot {
             lines: self.config_lines.clone(),
             selected_line: self.config_selected_line,
-            cursor: self.config_line_input.read(cx).cursor_byte_offset(),
+            cursor,
         };
         if self.config_undo_stack.len() >= MAX_DOC_UNDO {
             self.config_undo_stack.remove(0);
@@ -2816,4 +2850,28 @@ fn apply_multiline_paste(
     let final_idx = idx + parts.len() - 1;
     lines.insert(final_idx, format!("{last_part}{after}"));
     (final_idx, last_part.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leading_whitespace_preserves_spaces_and_tabs() {
+        assert_eq!(leading_whitespace("    let x = 1;"), "    ");
+        assert_eq!(leading_whitespace("\t\tfoo"), "\t\t");
+        assert_eq!(leading_whitespace("plain"), "");
+    }
+
+    #[test]
+    fn apply_multiline_paste_splits_and_places_cursor() {
+        let mut lines = vec!["let a = 1;".to_string(), "let b = 2;".to_string()];
+        let (idx, cursor) = apply_multiline_paste(&mut lines, 0, 8..9, "10\nlet mid = 20;\n30");
+        assert_eq!(idx, 2);
+        assert_eq!(cursor, 2);
+        assert_eq!(
+            lines,
+            vec!["let a = 10", "let mid = 20;", "30;", "let b = 2;"]
+        );
+    }
 }

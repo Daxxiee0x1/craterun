@@ -45,6 +45,7 @@ impl Render for CrateRunApp {
 
         div()
             .id("craterun-gpui-root")
+            .key_context("CrateRunApp")
             .relative()
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::on_open_palette))
@@ -100,8 +101,8 @@ pub fn run_gpui_app() {
     Application::new()
         .with_assets(CrateRunAssets)
         .run(move |cx: &mut App| {
-            bind_input_keys(cx);
             bind_app_keys(cx);
+            bind_input_keys(cx);
 
             cx.on_window_closed(|cx| {
                 if cx.windows().is_empty() {

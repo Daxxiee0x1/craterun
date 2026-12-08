@@ -427,10 +427,53 @@ pub fn prepare_editor_argv(
             "target editor keluar dari folder proyek".into(),
         ));
     }
-    Ok((
-        editor_bin.to_string(),
-        vec!["--".to_string(), target.to_string_lossy().to_string()],
-    ))
+    let target_arg = strip_windows_verbatim_prefix(&target.to_string_lossy());
+    Ok((editor_bin.to_string(), vec!["--".to_string(), target_arg]))
+}
+
+fn strip_windows_verbatim_prefix(path: &str) -> String {
+    if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{unc}");
+    }
+    if let Some(rest) = path.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\'
+        {
+            return rest.to_string();
+        }
+    }
+    path.to_string()
+}
+
+fn normalize_editor_input(raw: &str) -> &str {
+    let cleaned = raw.trim().trim_matches('"').trim_matches('\'').trim();
+    match cleaned.to_ascii_lowercase().as_str() {
+        "vscode" | "vs code" | "visual studio code" => "code",
+        "vscode-insiders" | "vs code insiders" | "visual studio code insiders" => "code-insiders",
+        "vscodium" => "codium",
+        "sublime" | "sublime text" => "subl",
+        _ => cleaned,
+    }
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path)
+            .map(|m| (m.permissions().mode() & 0o111) != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
 }
 
 fn is_forbidden_editor_shell(editor_bin: &str) -> bool {
@@ -456,20 +499,20 @@ fn is_forbidden_editor_shell(editor_bin: &str) -> bool {
 }
 
 fn find_executable_in_path(program: &str) -> Option<PathBuf> {
-    let trimmed = program.trim();
+    let trimmed = normalize_editor_input(program);
     if trimmed.is_empty() {
         return None;
     }
     let raw = Path::new(trimmed);
     if trimmed.contains('/') || trimmed.contains('\\') {
-        if raw.is_file() {
+        if is_executable_file(raw) {
             return Some(raw.to_path_buf());
         }
         #[cfg(windows)]
         if raw.extension().is_none() {
             for ext in ["exe", "cmd", "bat", "com"] {
                 let candidate = PathBuf::from(format!("{trimmed}.{ext}"));
-                if candidate.is_file() {
+                if is_executable_file(&candidate) {
                     return Some(candidate);
                 }
             }
@@ -482,7 +525,8 @@ fn find_executable_in_path(program: &str) -> Option<PathBuf> {
     let exts: &[&str] = if raw.extension().is_some() {
         &[""]
     } else {
-        &["cmd", "exe", "bat", "com", ""]
+        // Skip extensionless shims on Windows so VS Code's POSIX `bin\code` script is never picked.
+        &["exe", "cmd", "bat", "com"]
     };
     #[cfg(not(windows))]
     let exts: &[&str] = &[""];
@@ -494,7 +538,7 @@ fn find_executable_in_path(program: &str) -> Option<PathBuf> {
             } else {
                 dir.join(format!("{trimmed}.{ext}"))
             };
-            if candidate.is_file() {
+            if is_executable_file(&candidate) {
                 return Some(candidate);
             }
         }
@@ -546,22 +590,29 @@ fn known_os_editor_paths(name: &str) -> Vec<PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn known_os_editor_paths(name: &str) -> Vec<PathBuf> {
-    match name {
-        "code" => vec![PathBuf::from(
-            "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
-        )],
-        "cursor" => vec![PathBuf::from(
-            "/Applications/Cursor.app/Contents/Resources/app/bin/cursor",
-        )],
-        "windsurf" => vec![PathBuf::from(
-            "/Applications/Windsurf.app/Contents/Resources/app/bin/windsurf",
-        )],
-        "zed" => vec![PathBuf::from("/Applications/Zed.app/Contents/MacOS/cli")],
-        "subl" => vec![PathBuf::from(
-            "/Applications/Sublime Text.app/Contents/SharedSupport/bin/subl",
-        )],
-        _ => Vec::new(),
+    let rels: &[&str] = match name {
+        "code" => &["Visual Studio Code.app/Contents/Resources/app/bin/code"],
+        "code-insiders" => {
+            &["Visual Studio Code - Insiders.app/Contents/Resources/app/bin/code-insiders"]
+        }
+        "cursor" => &["Cursor.app/Contents/Resources/app/bin/cursor"],
+        "windsurf" => &["Windsurf.app/Contents/Resources/app/bin/windsurf"],
+        "codium" => &["VSCodium.app/Contents/Resources/app/bin/codium"],
+        "zed" => &["Zed.app/Contents/MacOS/cli"],
+        "subl" => &["Sublime Text.app/Contents/SharedSupport/bin/subl"],
+        _ => &[],
+    };
+    let mut roots = vec![PathBuf::from("/Applications")];
+    if let Some(home) = env::var_os("HOME") {
+        roots.push(PathBuf::from(home).join("Applications"));
     }
+    let mut out = Vec::new();
+    for root in roots {
+        for rel in rels {
+            out.push(root.join(rel));
+        }
+    }
+    out
 }
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
@@ -570,18 +621,17 @@ fn known_os_editor_paths(_name: &str) -> Vec<PathBuf> {
 }
 
 fn probe_editor_candidate(candidate: &str) -> Option<String> {
-    if candidate.trim().is_empty()
-        || candidate.starts_with('-')
-        || is_forbidden_editor_shell(candidate)
+    let normalized = normalize_editor_input(candidate);
+    if normalized.is_empty() || normalized.starts_with('-') || is_forbidden_editor_shell(normalized)
     {
         return None;
     }
-    if let Some(found) = find_executable_in_path(candidate) {
+    if let Some(found) = find_executable_in_path(normalized) {
         return Some(found.to_string_lossy().to_string());
     }
-    let lower = candidate.trim().to_ascii_lowercase();
+    let lower = normalized.to_ascii_lowercase();
     for path in known_os_editor_paths(&lower) {
-        if path.is_file() {
+        if is_executable_file(&path) {
             return Some(path.to_string_lossy().to_string());
         }
     }
@@ -590,7 +640,7 @@ fn probe_editor_candidate(candidate: &str) -> Option<String> {
 
 /// Menyelesaikan biner editor eksternal lintas OS tanpa shell (PATH + lokasi instalasi umum).
 pub fn resolve_editor_program(editor_bin: &str) -> Result<String, CrateRunError> {
-    let trimmed = editor_bin.trim();
+    let trimmed = normalize_editor_input(editor_bin);
     let auto_mode = trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto");
     if !auto_mode {
         if trimmed.starts_with('-') {
@@ -647,7 +697,7 @@ pub fn open_in_editor(
     project_root: &Path,
     rel_path: &str,
 ) -> Result<String, CrateRunError> {
-    let trimmed = editor_bin.trim();
+    let trimmed = normalize_editor_input(editor_bin);
     let validate_bin = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
         "code"
     } else {
@@ -743,9 +793,27 @@ mod tests {
             Err(CrateRunError::Validation(_))
         ));
         assert!(matches!(
+            resolve_editor_program("\"powershell.exe\""),
+            Err(CrateRunError::Validation(_))
+        ));
+        assert!(matches!(
             resolve_editor_program("craterun-nonexistent-editor-xyz-999"),
             Err(CrateRunError::NotFound(_))
         ));
+        assert_eq!(normalize_editor_input("  \"VS Code\"  "), "code");
+        assert_eq!(normalize_editor_input("Sublime Text"), "subl");
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\C:\Users\dev\app"),
+            r"C:\Users\dev\app"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\server\share\app"),
+            r"\\server\share\app"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix("/tmp/project/main.rs"),
+            "/tmp/project/main.rs"
+        );
     }
 
     #[test]

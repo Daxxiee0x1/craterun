@@ -1,11 +1,11 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Global, GlobalElementId,
-    KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
-    Pixels, Point, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle,
-    Window, actions, div, fill, point, prelude::*, px, size,
+    App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Element, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Global,
+    GlobalElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style, TextRun,
+    UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, size,
 };
 
 use crate::theme::{Palette, TextScale, ThemeMode, TypeScale};
@@ -54,6 +54,10 @@ pub struct UiAppearance {
 impl Global for UiAppearance {}
 
 pub fn bind_input_keys(cx: &mut App) {
+    cx.bind_keys(input_key_bindings());
+}
+
+pub fn input_key_bindings() -> Vec<KeyBinding> {
     let mut bindings = Vec::new();
     for ctx in [Some("CrateRunTextInput"), Some("CrateRunCodeInput")] {
         bindings.extend([
@@ -105,7 +109,7 @@ pub fn bind_input_keys(cx: &mut App) {
     let code_ctx = Some("CrateRunCodeInput");
     bindings.push(KeyBinding::new("tab", Indent, code_ctx));
     bindings.push(KeyBinding::new("shift-tab", Outdent, code_ctx));
-    cx.bind_keys(bindings);
+    bindings
 }
 
 #[derive(Debug, Clone)]
@@ -154,6 +158,7 @@ pub struct TextInput {
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    pre_edit_cursor: usize,
     undo_stack: Vec<InputSnapshot>,
     redo_stack: Vec<InputSnapshot>,
 }
@@ -183,6 +188,7 @@ impl TextInput {
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
+            pre_edit_cursor: 0,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         }
@@ -213,6 +219,10 @@ impl TextInput {
         self.cursor_offset()
     }
 
+    pub fn pre_edit_cursor_byte_offset(&self) -> usize {
+        self.pre_edit_cursor
+    }
+
     pub fn selected_range(&self) -> Range<usize> {
         self.selected_range.clone()
     }
@@ -229,7 +239,9 @@ impl TextInput {
         self.selected_range = pos..pos;
         self.selection_reversed = false;
         self.marked_range = None;
+        self.last_layout = None;
         self.is_selecting = false;
+        self.pre_edit_cursor = pos;
         cx.notify();
     }
 
@@ -455,6 +467,7 @@ impl TextInput {
         if remove == 0 {
             return;
         }
+        self.pre_edit_cursor = self.cursor_offset();
         self.push_undo_snapshot();
         self.content.drain(..remove);
         let new_start = self.clamp_boundary(self.selected_range.start.saturating_sub(remove));
@@ -563,7 +576,15 @@ impl TextInput {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.update_drag_selection(event, cx);
+    }
+
+    fn update_drag_selection(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if !self.is_selecting {
+            return;
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.is_selecting = false;
             return;
         }
         let idx = self.index_for_mouse_position(event.position);
@@ -586,6 +607,10 @@ impl TextInput {
                 cx.notify();
             }
         }
+    }
+
+    fn end_drag_selection(&mut self) {
+        self.is_selecting = false;
     }
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
@@ -887,6 +912,7 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.pre_edit_cursor = self.cursor_offset();
         self.push_undo_snapshot();
         let range = range_utf16
             .as_ref()
@@ -916,6 +942,7 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.pre_edit_cursor = self.cursor_offset();
         self.push_undo_snapshot();
         let range = range_utf16
             .as_ref()
@@ -1120,7 +1147,7 @@ impl Element for TextInputElement {
                         point(bounds.left() + line.x_for_index(sel_start), bounds.top()),
                         point(bounds.left() + line.x_for_index(sel_end), bounds.bottom()),
                     ),
-                    self.pal.sandbox_bg,
+                    self.pal.sandbox_border,
                 )),
                 None,
             )
@@ -1162,6 +1189,21 @@ impl Element for TextInputElement {
             self.input.update(cx, |inp, _| {
                 inp.last_layout = Some(line);
                 inp.last_bounds = Some(bounds);
+            });
+        }
+        // Keep drag selection responsive when the pointer moves outside the 1-line hitbox.
+        if self.input.read(cx).is_selecting {
+            let input_move = self.input.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase == DispatchPhase::Bubble && !bounds.contains(&event.position) {
+                    input_move.update(cx, |inp, cx| inp.update_drag_selection(event, cx));
+                }
+            });
+            let input_up = self.input.clone();
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+                    input_up.update(cx, |inp, _| inp.end_drag_selection());
+                }
             });
         }
     }
@@ -1281,5 +1323,71 @@ impl Render for TextInput {
             el = el.font_family("IBM Plex Mono");
         }
         el
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{KeyContext, Keymap, Keystroke};
+
+    use super::*;
+    use crate::app_state::{CopySelection, EditorRedo, EditorUndo, FocusNext, app_key_bindings};
+
+    #[test]
+    fn code_input_keybindings_override_app_defaults() {
+        let mut keymap = Keymap::default();
+        keymap.add_bindings(app_key_bindings());
+        keymap.add_bindings(input_key_bindings());
+
+        let app_ctx = [KeyContext::parse("CrateRunApp").unwrap()];
+        let form_ctx = [
+            KeyContext::parse("CrateRunApp").unwrap(),
+            KeyContext::parse("CrateRunTextInput").unwrap(),
+        ];
+        let code_ctx = [
+            KeyContext::parse("CrateRunApp").unwrap(),
+            KeyContext::parse("CrateRunCodeInput").unwrap(),
+        ];
+
+        let tab = [Keystroke::parse("tab").unwrap()];
+        let shift_tab = [Keystroke::parse("shift-tab").unwrap()];
+        let ctrl_c = [Keystroke::parse("ctrl-c").unwrap()];
+        let ctrl_z = [Keystroke::parse("ctrl-z").unwrap()];
+        let ctrl_y = [Keystroke::parse("ctrl-y").unwrap()];
+
+        // Tab indents in code editors, but moves focus in normal form inputs.
+        let (code_tab, _) = keymap.bindings_for_input(&tab, &code_ctx);
+        assert!(code_tab[0].action().partial_eq(&Indent));
+        let (code_shift_tab, _) = keymap.bindings_for_input(&shift_tab, &code_ctx);
+        assert!(code_shift_tab[0].action().partial_eq(&Outdent));
+        let (form_tab, _) = keymap.bindings_for_input(&tab, &form_ctx);
+        assert!(form_tab[0].action().partial_eq(&FocusNext));
+
+        // Ctrl+C/Z/Y target TextInput when an input is focused and app handlers at root.
+        let (code_copy, _) = keymap.bindings_for_input(&ctrl_c, &code_ctx);
+        assert!(code_copy[0].action().partial_eq(&Copy));
+        let (app_copy, _) = keymap.bindings_for_input(&ctrl_c, &app_ctx);
+        assert!(app_copy[0].action().partial_eq(&CopySelection));
+
+        let (form_undo, _) = keymap.bindings_for_input(&ctrl_z, &form_ctx);
+        assert!(form_undo[0].action().partial_eq(&Undo));
+        let (app_undo, _) = keymap.bindings_for_input(&ctrl_z, &app_ctx);
+        assert!(app_undo[0].action().partial_eq(&EditorUndo));
+
+        let (code_redo, _) = keymap.bindings_for_input(&ctrl_y, &code_ctx);
+        assert!(code_redo[0].action().partial_eq(&Redo));
+        let (app_redo, _) = keymap.bindings_for_input(&ctrl_y, &app_ctx);
+        assert!(app_redo[0].action().partial_eq(&EditorRedo));
+    }
+
+    #[test]
+    fn char_word_class_separates_identifiers_whitespace_and_punctuation() {
+        assert_eq!(char_word_class(' '), 0);
+        assert_eq!(char_word_class('\t'), 0);
+        assert_eq!(char_word_class('a'), 1);
+        assert_eq!(char_word_class('_'), 1);
+        assert_eq!(char_word_class('9'), 1);
+        assert_eq!(char_word_class('.'), 2);
+        assert_eq!(char_word_class('='), 2);
     }
 }

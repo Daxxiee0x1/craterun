@@ -1,8 +1,8 @@
 use craterun_core::{DefaultMode, Locale, LogStream, TrustLevel};
 use craterun_i18n::tr;
 use gpui::{
-    AnyElement, Context, CursorStyle, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
-    SharedString, Stateful, div, prelude::*, px, uniform_list,
+    AnyElement, Context, CursorStyle, Div, Focusable, FontWeight, MouseButton, MouseDownEvent,
+    MouseMoveEvent, SharedString, Stateful, div, prelude::*, px, uniform_list,
 };
 
 use crate::app_state::{ConfirmAction, CrateRunApp, LogFilter, ModalKind, ProjectTab, Screen};
@@ -718,10 +718,15 @@ fn render_terminal_tab(
                                             ),
                                         )
                                         .on_mouse_move(cx.listener(
-                                            move |this, _ev: &MouseMoveEvent, _, cx| {
-                                                if this.log_dragging_selection
-                                                    && this.log_selection_end != Some(ix)
-                                                {
+                                            move |this, ev: &MouseMoveEvent, _, cx| {
+                                                if !this.log_dragging_selection {
+                                                    return;
+                                                }
+                                                if ev.pressed_button != Some(MouseButton::Left) {
+                                                    this.log_dragging_selection = false;
+                                                    return;
+                                                }
+                                                if this.log_selection_end != Some(ix) {
                                                     this.log_selection_end = Some(ix);
                                                     cx.notify();
                                                 }
@@ -754,6 +759,8 @@ fn render_terminal_tab(
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
                                                 .text_color(color)
                                                 .child(line.text.clone()),
                                         );
@@ -1015,7 +1022,7 @@ fn render_files_tab(
     let mut tree_list = div()
         .id("files-tree-scroll")
         .flex_1()
-        .min_h(px(180.0))
+        .min_h_0()
         .overflow_y_scroll()
         .flex()
         .flex_col()
@@ -1031,6 +1038,7 @@ fn render_files_tab(
             div()
                 .id("fs-parent-dir")
                 .min_h(px(28.0))
+                .flex_shrink_0()
                 .px_2()
                 .rounded(px(6.0))
                 .flex()
@@ -1057,6 +1065,7 @@ fn render_files_tab(
         let mut row = div()
             .id(("fs-entry", ix))
             .min_h(px(28.0))
+            .flex_shrink_0()
             .px_2()
             .rounded(px(6.0))
             .flex()
@@ -1091,7 +1100,7 @@ fn render_files_tab(
                     } else {
                         pal.text_secondary
                     })
-                    .child(icon_svg(
+                    .child(div().flex_shrink_0().child(icon_svg(
                         if is_dir {
                             "icons/folder.svg"
                         } else {
@@ -1099,12 +1108,14 @@ fn render_files_tab(
                         },
                         14.0,
                         if is_dir { pal.sandbox } else { pal.text_muted },
-                    ))
+                    )))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .child(entry.name.clone()),
                     ),
             )
@@ -1123,6 +1134,16 @@ fn render_files_tab(
         }
         tree_list = tree_list.child(row);
     }
+    if app.fs_entries.is_empty() {
+        tree_list = tree_list.child(
+            div()
+                .px_2()
+                .py_3()
+                .text_size(px(ty.meta))
+                .text_color(pal.text_muted)
+                .child(tr(loc, "files.empty_dir")),
+        );
+    }
 
     let current_dir_label = if app.fs_current_dir.is_empty() {
         "/".to_string()
@@ -1140,10 +1161,12 @@ fn render_files_tab(
         .w(px(312.0))
         .flex_shrink_0()
         .h_full()
+        .overflow_hidden()
         .p_3()
         .gap_2()
         .child(
             div()
+                .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -1189,11 +1212,12 @@ fn render_files_tab(
                     }),
                 ))),
         )
-        .child(app.fs_search_input.clone())
+        .child(div().flex_shrink_0().child(app.fs_search_input.clone()))
         // Collapsible create new file / folder card (FR-41)
         .when(app.fs_show_new_entry, |el| {
             el.child(
                 inset_card(pal)
+                    .flex_shrink_0()
                     .p_2()
                     .gap_2()
                     .child(app.fs_new_entry_input.clone())
@@ -1231,6 +1255,7 @@ fn render_files_tab(
         })
         .when(!app.fs_search_results.is_empty(), |el| {
             let mut res_box = inset_card(pal)
+                .flex_shrink_0()
                 .max_h(px(120.0))
                 .id("fs-search-res")
                 .overflow_y_scroll()
@@ -1267,6 +1292,7 @@ fn render_files_tab(
                 el = el.child(
                     div()
                         .w_full()
+                        .flex_shrink_0()
                         .px_2()
                         .py_2()
                         .rounded(px(6.0))
@@ -1758,11 +1784,16 @@ fn render_files_tab(
                                                 ),
                                             )
                                             .on_mouse_move(cx.listener(
-                                                move |this, _ev: &MouseMoveEvent, _, cx| {
-                                                    if !this.fs_editing
-                                                        && this.fs_read_dragging
-                                                        && this.fs_read_sel_end != Some(ix)
+                                                move |this, ev: &MouseMoveEvent, _, cx| {
+                                                    if this.fs_editing || !this.fs_read_dragging {
+                                                        return;
+                                                    }
+                                                    if ev.pressed_button != Some(MouseButton::Left)
                                                     {
+                                                        this.fs_read_dragging = false;
+                                                        return;
+                                                    }
+                                                    if this.fs_read_sel_end != Some(ix) {
                                                         this.fs_read_sel_end = Some(ix);
                                                         cx.notify();
                                                     }
@@ -2032,9 +2063,12 @@ fn render_config_tab(
                                 row = row
                                     .hover(move |s| s.bg(pal.surface_hover))
                                     .cursor(CursorStyle::IBeam)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.select_config_line_focus(ix, window, cx);
-                                    }))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.select_config_line_focus(ix, window, cx);
+                                        }),
+                                    )
                                     .child(div().flex_1().min_w_0().overflow_hidden().child(
                                         render_highlighted_line(SyntaxLang::Toml, &text, pal),
                                     ));
