@@ -1,7 +1,8 @@
 use craterun_core::{DefaultMode, Locale, LogStream, TrustLevel};
 use craterun_i18n::tr;
 use gpui::{
-    AnyElement, Context, Div, FontWeight, SharedString, Stateful, div, prelude::*, px, uniform_list,
+    AnyElement, Context, CursorStyle, Div, Focusable, FontWeight, MouseButton, MouseDownEvent,
+    MouseMoveEvent, SharedString, Stateful, div, prelude::*, px, uniform_list,
 };
 
 use crate::app_state::{ConfirmAction, CrateRunApp, LogFilter, ModalKind, ProjectTab, Screen};
@@ -332,6 +333,15 @@ fn render_terminal_tab(
         .and_then(|w| w.runs.first())
         .map(|r| r.log_path.clone())
         .unwrap_or_else(|| "-".to_string());
+    let log_sel_range = app.log_selection_range();
+    let log_sel_count = log_sel_range
+        .map(|(a, b)| b.saturating_sub(a) + 1)
+        .unwrap_or(0);
+    let copy_btn_label = if log_sel_count > 0 {
+        format!("{} ({log_sel_count})", tr(loc, "console.copy_selected"))
+    } else {
+        tr(loc, "action.copy").to_string()
+    };
 
     let console_panel = surface_card(pal)
         .flex_1()
@@ -445,8 +455,8 @@ fn render_terminal_tab(
                         ))
                         .child(secondary_button(
                             "log-copy-btn",
-                            tr(loc, "action.copy"),
-                            false,
+                            copy_btn_label,
+                            log_sel_count > 0,
                             true,
                             pal,
                             ty,
@@ -454,6 +464,19 @@ fn render_terminal_tab(
                                 this.copy_filtered_logs(cx);
                             }),
                         ))
+                        .when(log_sel_count > 0, |el| {
+                            el.child(secondary_button(
+                                "log-clear-sel-btn",
+                                tr(loc, "console.clear_selection"),
+                                false,
+                                true,
+                                pal,
+                                ty,
+                                cx.listener(|this, _, _, cx| {
+                                    this.clear_log_selection(cx);
+                                }),
+                            ))
+                        })
                         .child(secondary_button(
                             "log-clear-btn",
                             tr(loc, "action.clear"),
@@ -464,6 +487,9 @@ fn render_terminal_tab(
                             cx.listener(|this, _, _, cx| {
                                 this.log_lines.clear();
                                 this.filtered_log_indices.clear();
+                                this.log_selection_anchor = None;
+                                this.log_selection_end = None;
+                                this.log_dragging_selection = false;
                                 cx.notify();
                             }),
                         ))
@@ -560,15 +586,41 @@ fn render_terminal_tab(
                 );
             }
             if let Some(cmd) = &g.suggested_command {
+                let cmd_joined = cmd.join(" ");
+                let cmd_for_copy = cmd_joined.clone();
                 box_el = box_el.child(
                     inset_card(pal)
                         .mt_1()
                         .px_2()
                         .py_1()
-                        .font_family("IBM Plex Mono")
-                        .text_size(px(ty.meta))
-                        .text_color(pal.text_primary)
-                        .child(format!("$ {}", cmd.join(" "))),
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_family("IBM Plex Mono")
+                                .text_size(px(ty.meta))
+                                .text_color(pal.text_primary)
+                                .child(format!("$ {cmd_joined}")),
+                        )
+                        .child(div().flex_shrink_0().child(secondary_button(
+                            "guidance-copy-cmd",
+                            tr(loc, "action.copy"),
+                            false,
+                            true,
+                            pal,
+                            ty,
+                            cx.listener(move |this, _, _, cx| {
+                                this.copy_text_with_toast(
+                                    cmd_for_copy.clone(),
+                                    "console.copied_lines",
+                                    cx,
+                                );
+                            }),
+                        ))),
                 );
             }
             el.child(box_el)
@@ -579,6 +631,18 @@ fn render_terminal_tab(
                 .flex_1()
                 .overflow_hidden()
                 .bg(pal.bg)
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, _| {
+                        this.log_dragging_selection = false;
+                    }),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, _| {
+                        this.log_dragging_selection = false;
+                    }),
+                )
                 .when(filtered_len == 0, |el| {
                     el.p_6()
                         .flex()
@@ -593,52 +657,117 @@ fn render_terminal_tab(
                         uniform_list(
                             "project-console-list",
                             filtered_len,
-                            cx.processor(move |this, range: std::ops::Range<usize>, _w, _cx| {
+                            cx.processor(move |this, range: std::ops::Range<usize>, _w, cx| {
+                                let sel_range = this.log_selection_range();
                                 let mut out = Vec::with_capacity(range.len());
                                 for ix in range {
                                     let Some(&orig_idx) = this.filtered_log_indices.get(ix) else {
                                         continue;
                                     };
                                     let line = &this.log_lines[orig_idx];
+                                    let selected =
+                                        sel_range.is_some_and(|(a, b)| ix >= a && ix <= b);
                                     let (stream_tag, color) = match line.stream {
                                         LogStream::Stderr => ("stderr", pal.error),
                                         LogStream::App => ("app", pal.sandbox),
                                         LogStream::Stdout => ("stdout", pal.text_primary),
                                     };
-                                    out.push(
-                                        div()
-                                            .id(("clog", ix))
-                                            .h(px(ty.line_height))
-                                            .px_3()
-                                            .flex()
-                                            .items_center()
-                                            .gap_3()
-                                            .font_family("IBM Plex Mono")
-                                            .text_size(px(ty.meta))
-                                            .child(
-                                                div()
-                                                    .w(px(42.0))
-                                                    .text_color(pal.text_muted)
-                                                    .child(format!("{:>5}", line.seq)),
-                                            )
-                                            .when(show_ts, |r| {
-                                                r.child(
-                                                    div()
-                                                        .w(px(74.0))
-                                                        .text_color(pal.text_muted)
-                                                        .child(short_ts(&line.ts)),
-                                                )
-                                            })
-                                            .child(
-                                                div()
-                                                    .w(px(48.0))
-                                                    .text_color(color)
-                                                    .child(stream_tag),
-                                            )
-                                            .child(
-                                                div().text_color(color).child(line.text.clone()),
+                                    let meta_color = if selected {
+                                        pal.text_secondary
+                                    } else {
+                                        pal.text_muted
+                                    };
+                                    let mut row = div()
+                                        .id(("clog", ix))
+                                        .w_full()
+                                        .h(px(ty.line_height))
+                                        .px_3()
+                                        .flex()
+                                        .items_center()
+                                        .gap_3()
+                                        .font_family("IBM Plex Mono")
+                                        .text_size(px(ty.meta))
+                                        .bg(if selected { pal.sandbox_bg } else { pal.bg })
+                                        .when(!selected, |r| {
+                                            r.hover(move |s| s.bg(pal.surface_hover))
+                                        })
+                                        .cursor(CursorStyle::IBeam)
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(
+                                                move |this, ev: &MouseDownEvent, window, cx| {
+                                                    window.focus(&this.focus_handle);
+                                                    if ev.click_count >= 2 {
+                                                        this.log_selection_anchor = Some(ix);
+                                                        this.log_selection_end = Some(ix);
+                                                        this.log_dragging_selection = false;
+                                                        this.copy_single_log_line(ix, cx);
+                                                        return;
+                                                    }
+                                                    if ev.modifiers.shift
+                                                        && this.log_selection_anchor.is_some()
+                                                    {
+                                                        this.log_selection_end = Some(ix);
+                                                    } else {
+                                                        this.log_selection_anchor = Some(ix);
+                                                        this.log_selection_end = Some(ix);
+                                                        this.log_dragging_selection = true;
+                                                    }
+                                                    cx.notify();
+                                                },
                                             ),
-                                    );
+                                        )
+                                        .on_mouse_move(cx.listener(
+                                            move |this, ev: &MouseMoveEvent, _, cx| {
+                                                if !this.log_dragging_selection {
+                                                    return;
+                                                }
+                                                if ev.pressed_button != Some(MouseButton::Left) {
+                                                    this.log_dragging_selection = false;
+                                                    return;
+                                                }
+                                                if this.log_selection_end != Some(ix) {
+                                                    this.log_selection_end = Some(ix);
+                                                    cx.notify();
+                                                }
+                                            },
+                                        ))
+                                        .child(
+                                            div()
+                                                .w(px(42.0))
+                                                .flex_shrink_0()
+                                                .text_color(meta_color)
+                                                .child(format!("{:>5}", line.seq)),
+                                        )
+                                        .when(show_ts, |r| {
+                                            r.child(
+                                                div()
+                                                    .w(px(74.0))
+                                                    .flex_shrink_0()
+                                                    .text_color(meta_color)
+                                                    .child(short_ts(&line.ts)),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .w(px(48.0))
+                                                .flex_shrink_0()
+                                                .text_color(color)
+                                                .child(stream_tag),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_color(color)
+                                                .child(line.text.clone()),
+                                        );
+                                    if selected {
+                                        row = row.border_l_2().border_color(pal.sandbox);
+                                    }
+                                    out.push(row);
                                 }
                                 out
                             }),
@@ -665,7 +794,11 @@ fn render_terminal_tab(
                 .child(format!(
                     "{filtered_len} / {total_len} {} · {}",
                     tr(loc, "console.buffer_label"),
-                    tr(loc, "console.sanitized_note")
+                    if filtered_len > 0 {
+                        tr(loc, "console.select_hint")
+                    } else {
+                        tr(loc, "console.sanitized_note")
+                    }
                 ))
                 .child(div().font_family("IBM Plex Mono").child(latest_log_path)),
         );
@@ -889,6 +1022,7 @@ fn render_files_tab(
     let mut tree_list = div()
         .id("files-tree-scroll")
         .flex_1()
+        .min_h_0()
         .overflow_y_scroll()
         .flex()
         .flex_col()
@@ -903,7 +1037,8 @@ fn render_files_tab(
         tree_list = tree_list.child(
             div()
                 .id("fs-parent-dir")
-                .min_h(px(32.0))
+                .min_h(px(28.0))
+                .flex_shrink_0()
                 .px_2()
                 .rounded(px(6.0))
                 .flex()
@@ -929,7 +1064,8 @@ fn render_files_tab(
         let target_path = entry.path.clone();
         let mut row = div()
             .id(("fs-entry", ix))
-            .min_h(px(32.0))
+            .min_h(px(28.0))
+            .flex_shrink_0()
             .px_2()
             .rounded(px(6.0))
             .flex()
@@ -964,7 +1100,7 @@ fn render_files_tab(
                     } else {
                         pal.text_secondary
                     })
-                    .child(icon_svg(
+                    .child(div().flex_shrink_0().child(icon_svg(
                         if is_dir {
                             "icons/folder.svg"
                         } else {
@@ -972,12 +1108,14 @@ fn render_files_tab(
                         },
                         14.0,
                         if is_dir { pal.sandbox } else { pal.text_muted },
-                    ))
+                    )))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .child(entry.name.clone()),
                     ),
             )
@@ -996,6 +1134,16 @@ fn render_files_tab(
         }
         tree_list = tree_list.child(row);
     }
+    if app.fs_entries.is_empty() {
+        tree_list = tree_list.child(
+            div()
+                .px_2()
+                .py_3()
+                .text_size(px(ty.meta))
+                .text_color(pal.text_muted)
+                .child(tr(loc, "files.empty_dir")),
+        );
+    }
 
     let current_dir_label = if app.fs_current_dir.is_empty() {
         "/".to_string()
@@ -1010,33 +1158,104 @@ fn render_files_tab(
     };
 
     let left_pane = surface_card(pal)
-        .w(px(304.0))
+        .w(px(312.0))
         .flex_shrink_0()
         .h_full()
+        .overflow_hidden()
         .p_3()
-        .gap_3()
+        .gap_2()
         .child(
             div()
+                .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .text_size(px(ty.meta))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(pal.text_muted)
-                .child(div().flex_shrink_0().child(tr(loc, "files.tree_title")))
                 .child(
                     div()
+                        .flex_1()
                         .min_w_0()
-                        .overflow_hidden()
-                        .font_family("IBM Plex Mono")
-                        .text_color(pal.text_secondary)
-                        .child(current_dir_label.clone()),
-                ),
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(ty.meta))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text_muted)
+                        .child(div().flex_shrink_0().child(tr(loc, "files.tree_title")))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .font_family("IBM Plex Mono")
+                                .text_color(pal.text_secondary)
+                                .child(current_dir_label.clone()),
+                        ),
+                )
+                .child(div().flex_shrink_0().child(secondary_button(
+                    "fs-toggle-new-entry",
+                    if app.fs_show_new_entry {
+                        tr(loc, "files.close_new").to_string()
+                    } else {
+                        format!("+ {}", tr(loc, "files.new_toggle"))
+                    },
+                    app.fs_show_new_entry,
+                    true,
+                    pal,
+                    ty,
+                    cx.listener(|this, _, window, cx| {
+                        this.fs_show_new_entry = !this.fs_show_new_entry;
+                        if this.fs_show_new_entry {
+                            let fh = this.fs_new_entry_input.focus_handle(cx);
+                            window.focus(&fh);
+                        }
+                        cx.notify();
+                    }),
+                ))),
         )
-        .child(app.fs_search_input.clone())
+        .child(div().flex_shrink_0().child(app.fs_search_input.clone()))
+        // Collapsible create new file / folder card (FR-41)
+        .when(app.fs_show_new_entry, |el| {
+            el.child(
+                inset_card(pal)
+                    .flex_shrink_0()
+                    .p_2()
+                    .gap_2()
+                    .child(app.fs_new_entry_input.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().min_w_0().flex().flex_col().child(
+                                compact_icon_button(
+                                    "fs-new-file",
+                                    "icons/file-code.svg",
+                                    tr(loc, "files.new_file_btn"),
+                                    pal,
+                                    ty,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.create_new_fs_entry("file", cx);
+                                    }),
+                                ),
+                            ))
+                            .child(div().flex_1().min_w_0().flex().flex_col().child(
+                                compact_icon_button(
+                                    "fs-new-dir",
+                                    "icons/folder.svg",
+                                    tr(loc, "files.new_dir_btn"),
+                                    pal,
+                                    ty,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.create_new_fs_entry("dir", cx);
+                                    }),
+                                ),
+                            )),
+                    ),
+            )
+        })
         .when(!app.fs_search_results.is_empty(), |el| {
             let mut res_box = inset_card(pal)
+                .flex_shrink_0()
                 .max_h(px(120.0))
                 .id("fs-search-res")
                 .overflow_y_scroll()
@@ -1072,52 +1291,44 @@ fn render_files_tab(
                 let mode_btn = mode_node.clone();
                 el = el.child(
                     div()
-                        .p_3()
+                        .w_full()
+                        .flex_shrink_0()
+                        .px_2()
+                        .py_2()
                         .rounded(px(6.0))
                         .border_1()
                         .border_color(pal.warning_border)
                         .bg(pal.warning_bg)
                         .flex()
-                        .flex_col()
+                        .items_center()
+                        .justify_between()
                         .gap_2()
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
                                 .items_start()
                                 .gap_2()
                                 .child(div().flex_shrink_0().pt(px(2.0)).child(icon_svg(
                                     "icons/untrusted.svg",
-                                    15.0,
+                                    14.0,
                                     pal.warning,
                                 )))
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .text_size(px(ty.meta))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(pal.warning)
-                                                .child(tr(loc, notice.title_key)),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(ty.meta))
-                                                .text_color(pal.warning)
-                                                .child(format!(
-                                                    "{} {missing_str}. {}",
-                                                    tr(loc, "files.preflight_missing_desc"),
-                                                    tr(loc, notice.hint_key)
-                                                )),
-                                        ),
+                                        .text_size(px(ty.meta))
+                                        .text_color(pal.warning)
+                                        .child(format!(
+                                            "{} {missing_str}",
+                                            tr(loc, "files.preflight_missing_desc")
+                                        )),
                                 ),
                         )
                         .when(!project_blocked, |card| {
-                            card.child(secondary_button(
+                            card.child(div().flex_shrink_0().child(secondary_button(
                                 ("fs-preflight-preview-btn", idx),
                                 tr(loc, "project.preview_run"),
                                 false,
@@ -1127,74 +1338,13 @@ fn render_files_tab(
                                 cx.listener(move |this, _, _, cx| {
                                     this.open_run_preview(pid_btn.clone(), mode_btn.clone(), cx);
                                 }),
-                            ))
+                            )))
                         }),
                 );
             }
             el
         })
-        .child(tree_list)
-        // Create new file / folder card (FR-41)
-        .child(
-            inset_card(pal)
-                .p_3()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px(ty.meta))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(pal.text_primary)
-                                .child(tr(loc, "files.new_entry_title")),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .font_family("IBM Plex Mono")
-                                .text_size(px(ty.meta))
-                                .text_color(pal.text_muted)
-                                .child(current_dir_label),
-                        ),
-                )
-                .child(app.fs_new_entry_input.clone())
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().flex_1().min_w_0().flex().flex_col().child(
-                            compact_icon_button(
-                                "fs-new-file",
-                                "icons/file-code.svg",
-                                tr(loc, "files.new_file_btn"),
-                                pal,
-                                ty,
-                                cx.listener(|this, _, _, cx| {
-                                    this.create_new_fs_entry("file", cx);
-                                }),
-                            ),
-                        ))
-                        .child(div().flex_1().min_w_0().flex().flex_col().child(
-                            compact_icon_button(
-                                "fs-new-dir",
-                                "icons/folder.svg",
-                                tr(loc, "files.new_dir_btn"),
-                                pal,
-                                ty,
-                                cx.listener(|this, _, _, cx| {
-                                    this.create_new_fs_entry("dir", cx);
-                                }),
-                            ),
-                        )),
-                ),
-        );
+        .child(tree_list);
 
     // Right pane: File viewer & lightweight editor + Git commit bar
     let right_pane = if let Some(file) = app.fs_selected_file.as_ref() {
@@ -1288,7 +1438,27 @@ fn render_files_tab(
                             .items_center()
                             .gap_2()
                             .when(!is_editing && !file.is_binary, |el| {
+                                let sel_cnt = app
+                                    .fs_read_selection_range()
+                                    .map(|(a, b)| b.saturating_sub(a) + 1)
+                                    .unwrap_or(0);
+                                let copy_lbl = if sel_cnt > 0 {
+                                    format!("{} ({sel_cnt})", tr(loc, "action.copy"))
+                                } else {
+                                    tr(loc, "action.copy").to_string()
+                                };
                                 el.child(secondary_button(
+                                    "fs-copy-btn",
+                                    copy_lbl,
+                                    sel_cnt > 0,
+                                    true,
+                                    pal,
+                                    ty,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.copy_fs_read_selection(cx);
+                                    }),
+                                ))
+                                .child(secondary_button(
                                     "fs-edit-btn",
                                     tr(loc, "action.edit"),
                                     false,
@@ -1316,7 +1486,35 @@ fn render_files_tab(
                                 ))
                             })
                             .when(is_editing, |el| {
-                                el.child(secondary_button(
+                                el.child(
+                                    secondary_button(
+                                        "fs-undo-btn",
+                                        tr(loc, "files.undo"),
+                                        false,
+                                        true,
+                                        pal,
+                                        ty,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.undo_fs_editor(cx);
+                                        }),
+                                    )
+                                    .when(app.fs_undo_stack.is_empty(), |b| b.opacity(0.45)),
+                                )
+                                .child(
+                                    secondary_button(
+                                        "fs-redo-btn",
+                                        tr(loc, "files.redo"),
+                                        false,
+                                        true,
+                                        pal,
+                                        ty,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.redo_fs_editor(cx);
+                                        }),
+                                    )
+                                    .when(app.fs_redo_stack.is_empty(), |b| b.opacity(0.45)),
+                                )
+                                .child(secondary_button(
                                     "fs-format-btn",
                                     tr(loc, "files.format_btn"),
                                     false,
@@ -1335,6 +1533,7 @@ fn render_files_tab(
                                     pal,
                                     ty,
                                     cx.listener(|this, _, window, cx| {
+                                        this.push_fs_undo_snapshot(cx);
                                         let next_idx = (this.fs_editor_selected_line + 1)
                                             .min(this.fs_editor_lines.len());
                                         this.fs_editor_lines.insert(next_idx, String::new());
@@ -1350,6 +1549,7 @@ fn render_files_tab(
                                     ty,
                                     cx.listener(|this, _, _, cx| {
                                         if this.fs_editor_lines.len() > 1 {
+                                            this.push_fs_undo_snapshot(cx);
                                             this.fs_editor_lines
                                                 .remove(this.fs_editor_selected_line);
                                             let next = this
@@ -1478,67 +1678,140 @@ fn render_files_tab(
             } else {
                 let file_lang = detect_language(&file.path);
                 let editor_row_h = (ty.line_height + 6.0).max(28.0);
-                div().flex_1().overflow_hidden().bg(pal.bg).child(
-                    uniform_list(
-                        "project-file-lines",
-                        line_count,
-                        cx.processor(move |this, range: std::ops::Range<usize>, _w, cx| {
-                            let mut items = Vec::with_capacity(range.len());
-                            for ix in range {
-                                let text =
-                                    this.fs_editor_lines.get(ix).cloned().unwrap_or_default();
-                                let active_line =
-                                    this.fs_editing && ix == this.fs_editor_selected_line;
-                                let mut row = div()
-                                    .id(("fline", ix))
-                                    .w_full()
-                                    .h(px(editor_row_h))
-                                    .px_3()
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .font_family("IBM Plex Mono")
-                                    .text_size(px(ty.meta))
-                                    .bg(if active_line {
-                                        pal.surface_hover
-                                    } else {
-                                        pal.bg
-                                    })
-                                    .hover(move |s| s.bg(pal.surface_hover))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.select_fs_editor_line_focus(ix, window, cx);
-                                    }))
-                                    .child(
-                                        div()
-                                            .w(px(44.0))
-                                            .flex_shrink_0()
-                                            .text_color(if active_line {
-                                                pal.sandbox
-                                            } else {
-                                                pal.text_muted
-                                            })
-                                            .child(format!("{:>5}", ix + 1)),
-                                    );
-                                if active_line {
-                                    row = row.child(
-                                        div().flex_1().min_w_0().child(this.fs_line_input.clone()),
-                                    );
-                                } else {
-                                    row =
-                                        row.child(
-                                            div().flex_1().min_w_0().overflow_hidden().child(
-                                                render_highlighted_line(file_lang, &text, pal),
-                                            ),
-                                        );
-                                }
-                                items.push(row);
-                            }
-                            items
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .bg(pal.bg)
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| {
+                            this.fs_read_dragging = false;
                         }),
                     )
-                    .size_full(),
-                )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| {
+                            this.fs_read_dragging = false;
+                        }),
+                    )
+                    .child(
+                        uniform_list(
+                            "project-file-lines",
+                            line_count,
+                            cx.processor(move |this, range: std::ops::Range<usize>, _w, cx| {
+                                let read_sel = this.fs_read_selection_range();
+                                let mut items = Vec::with_capacity(range.len());
+                                for ix in range {
+                                    let text =
+                                        this.fs_editor_lines.get(ix).cloned().unwrap_or_default();
+                                    let active_line =
+                                        this.fs_editing && ix == this.fs_editor_selected_line;
+                                    let read_selected = !this.fs_editing
+                                        && read_sel.is_some_and(|(a, b)| ix >= a && ix <= b);
+                                    let mut row = div()
+                                        .id(("fline", ix))
+                                        .w_full()
+                                        .h(px(editor_row_h))
+                                        .px_3()
+                                        .flex()
+                                        .items_center()
+                                        .gap_3()
+                                        .font_family("IBM Plex Mono")
+                                        .text_size(px(ty.meta))
+                                        .bg(if active_line {
+                                            pal.surface_hover
+                                        } else if read_selected {
+                                            pal.sandbox_bg
+                                        } else {
+                                            pal.bg
+                                        })
+                                        .when(!active_line && !read_selected, |r| {
+                                            r.hover(move |s| s.bg(pal.surface_hover))
+                                        })
+                                        .child(
+                                            div()
+                                                .w(px(44.0))
+                                                .flex_shrink_0()
+                                                .text_color(if active_line {
+                                                    pal.sandbox
+                                                } else if read_selected {
+                                                    pal.text_secondary
+                                                } else {
+                                                    pal.text_muted
+                                                })
+                                                .child(format!("{:>5}", ix + 1)),
+                                        );
+                                    if read_selected {
+                                        row = row.border_l_2().border_color(pal.sandbox);
+                                    }
+                                    if active_line {
+                                        row = row.child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(this.fs_line_input.clone()),
+                                        );
+                                    } else {
+                                        row = row
+                                            .cursor(CursorStyle::IBeam)
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(
+                                                    move |this, ev: &MouseDownEvent, window, cx| {
+                                                        if this.fs_editing {
+                                                            this.select_fs_editor_line_focus(
+                                                                ix, window, cx,
+                                                            );
+                                                            return;
+                                                        }
+                                                        if ev.click_count >= 2 {
+                                                            this.fs_editor_selected_line = ix;
+                                                            this.enter_fs_edit_mode(window, cx);
+                                                            return;
+                                                        }
+                                                        window.focus(&this.focus_handle);
+                                                        if ev.modifiers.shift
+                                                            && this.fs_read_sel_anchor.is_some()
+                                                        {
+                                                            this.fs_read_sel_end = Some(ix);
+                                                        } else {
+                                                            this.fs_read_sel_anchor = Some(ix);
+                                                            this.fs_read_sel_end = Some(ix);
+                                                            this.fs_read_dragging = true;
+                                                        }
+                                                        cx.notify();
+                                                    },
+                                                ),
+                                            )
+                                            .on_mouse_move(cx.listener(
+                                                move |this, ev: &MouseMoveEvent, _, cx| {
+                                                    if this.fs_editing || !this.fs_read_dragging {
+                                                        return;
+                                                    }
+                                                    if ev.pressed_button != Some(MouseButton::Left)
+                                                    {
+                                                        this.fs_read_dragging = false;
+                                                        return;
+                                                    }
+                                                    if this.fs_read_sel_end != Some(ix) {
+                                                        this.fs_read_sel_end = Some(ix);
+                                                        cx.notify();
+                                                    }
+                                                },
+                                            ))
+                                            .child(
+                                                div().flex_1().min_w_0().overflow_hidden().child(
+                                                    render_highlighted_line(file_lang, &text, pal),
+                                                ),
+                                            );
+                                    }
+                                    items.push(row);
+                                }
+                                items
+                            }),
+                        )
+                        .size_full(),
+                    )
             })
             // Truncation notice + Git commit footer (FR-11)
             .child(
@@ -1668,6 +1941,35 @@ fn render_config_tab(
                         .flex()
                         .items_center()
                         .gap_2()
+                        .flex_wrap()
+                        .child(
+                            secondary_button(
+                                "cfg-undo-btn",
+                                tr(loc, "files.undo"),
+                                false,
+                                true,
+                                pal,
+                                ty,
+                                cx.listener(|this, _, _, cx| {
+                                    this.undo_config_editor(cx);
+                                }),
+                            )
+                            .when(app.config_undo_stack.is_empty(), |b| b.opacity(0.45)),
+                        )
+                        .child(
+                            secondary_button(
+                                "cfg-redo-btn",
+                                tr(loc, "files.redo"),
+                                false,
+                                true,
+                                pal,
+                                ty,
+                                cx.listener(|this, _, _, cx| {
+                                    this.redo_config_editor(cx);
+                                }),
+                            )
+                            .when(app.config_redo_stack.is_empty(), |b| b.opacity(0.45)),
+                        )
                         .child(secondary_button(
                             "cfg-add-line",
                             tr(loc, "files.add_line"),
@@ -1675,12 +1977,16 @@ fn render_config_tab(
                             false,
                             pal,
                             ty,
-                            cx.listener(|this, _, _, cx| {
+                            cx.listener(|this, _, window, cx| {
+                                this.push_config_undo_snapshot(cx);
                                 let next =
                                     (this.config_selected_line + 1).min(this.config_lines.len());
                                 this.config_lines.insert(next, String::new());
                                 this.config_selected_line = next;
-                                this.config_line_input.update(cx, |i, cx| i.clear(cx));
+                                this.config_line_input
+                                    .update(cx, |i, cx| i.set_value_with_cursor_silent("", 0, cx));
+                                let fh = this.config_line_input.focus_handle(cx);
+                                window.focus(&fh);
                                 cx.notify();
                             }),
                         ))
@@ -1707,6 +2013,12 @@ fn render_config_tab(
                         )),
                 ),
         )
+        .child(
+            div()
+                .text_size(px(ty.meta))
+                .text_color(pal.text_muted)
+                .child(tr(loc, "files.inline_hint")),
+        )
         .child({
             let cfg_row_h = (ty.line_height + 6.0).max(28.0);
             inset_card(pal).flex_1().overflow_hidden().child(
@@ -1729,11 +2041,6 @@ fn render_config_tab(
                                 .font_family("IBM Plex Mono")
                                 .text_size(px(ty.meta))
                                 .bg(if active { pal.surface_hover } else { pal.bg })
-                                .hover(move |s| s.bg(pal.surface_hover))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.select_config_line_focus(ix, window, cx);
-                                }))
                                 .child(
                                     div()
                                         .w(px(36.0))
@@ -1753,8 +2060,16 @@ fn render_config_tab(
                                         .child(this.config_line_input.clone()),
                                 );
                             } else {
-                                row =
-                                    row.child(div().flex_1().min_w_0().overflow_hidden().child(
+                                row = row
+                                    .hover(move |s| s.bg(pal.surface_hover))
+                                    .cursor(CursorStyle::IBeam)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.select_config_line_focus(ix, window, cx);
+                                        }),
+                                    )
+                                    .child(div().flex_1().min_w_0().overflow_hidden().child(
                                         render_highlighted_line(SyntaxLang::Toml, &text, pal),
                                     ));
                             }
@@ -2086,8 +2401,6 @@ fn short_ts(ts: &str) -> String {
 }
 
 struct RootPreflightNotice {
-    title_key: &'static str,
-    hint_key: &'static str,
     missing: Vec<&'static str>,
 }
 
@@ -2113,15 +2426,21 @@ fn collect_root_preflight_notices(app: &CrateRunApp) -> Vec<RootPreflightNotice>
         if !has_dir("node_modules") {
             missing.push("node_modules");
         }
-        if !has_dir("dist") {
+        let cmd_needs_dist = app
+            .workspace
+            .as_ref()
+            .and_then(|w| w.config.as_ref())
+            .and_then(|c| c.config.as_ref())
+            .is_some_and(|rc| {
+                let cmd = rc.run.command.as_slice();
+                matches!(cmd, [bin, sub, script] if bin == "npm" && sub == "run" && script == "preview")
+                    || matches!(cmd, [bin, entry, ..] if bin == "node" && entry.contains("dist"))
+            });
+        if !has_dir("dist") && cmd_needs_dist {
             missing.push("dist");
         }
         if !missing.is_empty() {
-            notices.push(RootPreflightNotice {
-                title_key: "files.node_preflight_title",
-                hint_key: "files.node_preflight_hint",
-                missing,
-            });
+            notices.push(RootPreflightNotice { missing });
         }
     }
 
@@ -2135,8 +2454,6 @@ fn collect_root_preflight_notices(app: &CrateRunApp) -> Vec<RootPreflightNotice>
             .is_some_and(|args| args.len() >= 2 && args[0] == "cargo" && args[1] == "build");
         if !has_dir("target") || install_is_cargo_build {
             notices.push(RootPreflightNotice {
-                title_key: "files.rust_preflight_title",
-                hint_key: "files.rust_preflight_hint",
                 missing: vec!["target/release"],
             });
         }
@@ -2161,11 +2478,7 @@ fn collect_root_preflight_notices(app: &CrateRunApp) -> Vec<RootPreflightNotice>
             missing.push("go.sum");
         }
         if !missing.is_empty() {
-            notices.push(RootPreflightNotice {
-                title_key: "files.go_preflight_title",
-                hint_key: "files.go_preflight_hint",
-                missing,
-            });
+            notices.push(RootPreflightNotice { missing });
         }
     }
 
@@ -2174,8 +2487,6 @@ fn collect_root_preflight_notices(app: &CrateRunApp) -> Vec<RootPreflightNotice>
         && !has_dir("venv")
     {
         notices.push(RootPreflightNotice {
-            title_key: "files.python_preflight_title",
-            hint_key: "files.python_preflight_hint",
             missing: vec![".venv"],
         });
     }

@@ -45,6 +45,7 @@ impl Render for CrateRunApp {
 
         div()
             .id("craterun-gpui-root")
+            .key_context("CrateRunApp")
             .relative()
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::on_open_palette))
@@ -53,6 +54,10 @@ impl Render for CrateRunApp {
             .on_action(cx.listener(Self::on_close_modal))
             .on_action(cx.listener(Self::on_focus_next))
             .on_action(cx.listener(Self::on_focus_prev))
+            .on_action(cx.listener(Self::on_copy_selection))
+            .on_action(cx.listener(Self::on_save_active))
+            .on_action(cx.listener(Self::on_editor_undo))
+            .on_action(cx.listener(Self::on_editor_redo))
             .on_key_down(cx.listener(Self::on_root_key_down))
             .size_full()
             .flex()
@@ -96,8 +101,8 @@ pub fn run_gpui_app() {
     Application::new()
         .with_assets(CrateRunAssets)
         .run(move |cx: &mut App| {
-            bind_input_keys(cx);
             bind_app_keys(cx);
+            bind_input_keys(cx);
 
             cx.on_window_closed(|cx| {
                 if cx.windows().is_empty() {

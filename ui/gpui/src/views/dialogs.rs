@@ -1155,6 +1155,9 @@ fn render_shortcuts_modal(
         ("Ctrl K", "shortcuts.palette"),
         ("Ctrl /", "shortcuts.help"),
         ("Ctrl Enter", "shortcuts.preview"),
+        ("Ctrl Z / Ctrl Y", "shortcuts.editor_undo"),
+        ("Tab / Shift+Tab", "shortcuts.editor_indent"),
+        ("Ctrl S", "shortcuts.editor_save"),
         ("Esc", "shortcuts.escape"),
         ("Tab / Shift+Tab", "shortcuts.tab"),
     ];

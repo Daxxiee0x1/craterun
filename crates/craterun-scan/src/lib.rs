@@ -32,7 +32,8 @@ pub fn scan_project(root: &Path) -> Result<ScanReport, CrateRunError> {
 }
 
 fn inspect_node_structure(root: &Path, findings: &mut Vec<ScanFinding>) {
-    if !root.join("package.json").is_file() {
+    let pkg_path = root.join("package.json");
+    if !pkg_path.is_file() {
         return;
     }
     let mut missing = Vec::new();
@@ -54,6 +55,64 @@ fn inspect_node_structure(root: &Path, findings: &mut Vec<ScanFinding>) {
             ),
         });
     }
+
+    if let Ok(raw) = std::fs::read_to_string(&pkg_path) {
+        let posix_scripts = detect_posix_env_script_names(&raw);
+        if !posix_scripts.is_empty() {
+            findings.push(ScanFinding {
+                rule_id: "node-posix-inline-env".into(),
+                severity: FindingSeverity::Info,
+                file_path: Some("package.json".into()),
+                line: None,
+                message: format!(
+                    "Skrip npm ({}) memakai sintaks variabel environment Unix (VAR=nilai cmd) yang tidak dikenali cmd.exe di Windows. Gunakan npm run dev, cross-env, atau pindahkan ke [env] pada .craterun.toml.",
+                    posix_scripts.join(", ")
+                ),
+            });
+        }
+    }
+}
+
+/// Memindai blok `"scripts"` di `package.json` tanpa dependensi tambahan untuk menemukan awalan `VAR=nilai`.
+fn detect_posix_env_script_names(raw: &str) -> Vec<String> {
+    let Some(scripts_pos) = raw.find("\"scripts\"") else {
+        return Vec::new();
+    };
+    let after_key = &raw[scripts_pos + "\"scripts\"".len()..];
+    let Some(brace_start) = after_key.find('{') else {
+        return Vec::new();
+    };
+    let body = &after_key[brace_start + 1..];
+    let Some(brace_end) = body.find('}') else {
+        return Vec::new();
+    };
+    let block = &body[..brace_end];
+    let mut out = Vec::new();
+    for entry in block.split(',') {
+        let Some((lhs, rhs)) = entry.split_once(':') else {
+            continue;
+        };
+        let name = lhs.trim().trim_matches('"');
+        let val = rhs.trim().trim_matches('"').trim();
+        if name.is_empty() || val.is_empty() {
+            continue;
+        }
+        let Some(first) = val.split_whitespace().next() else {
+            continue;
+        };
+        let Some((var, _)) = first.split_once('=') else {
+            continue;
+        };
+        let valid_var = !var.is_empty()
+            && var.as_bytes()[0].is_ascii_uppercase()
+            && var
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+        if valid_var {
+            out.push(name.to_string());
+        }
+    }
+    out
 }
 
 fn inspect_rust_structure(root: &Path, findings: &mut Vec<ScanFinding>) {
@@ -286,6 +345,24 @@ mod tests {
             .iter()
             .any(|f| f.rule_id == "node-project-structure");
         assert!(!still_missing);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn reports_posix_inline_env_scripts_in_package_json() {
+        let tmp =
+            std::env::temp_dir().join(format!("craterun-scan-env-{}", craterun_core::new_id()));
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(
+            tmp.join("package.json"),
+            r#"{"scripts":{"start":"NODE_ENV=production node server/index.js","dev":"node server/index.js"}}"#,
+        )
+        .unwrap();
+        let report = scan_project(&tmp).unwrap();
+        assert!(report
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "node-posix-inline-env"));
         let _ = fs::remove_dir_all(&tmp);
     }
 

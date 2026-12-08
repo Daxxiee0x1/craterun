@@ -5,8 +5,8 @@ use std::fs;
 use std::path::Path;
 
 use craterun_core::{
-    CrateRunError, DetectionResult, ErrorGuidance, PortsConfig, ProjectMetaConfig, RunConfig,
-    RunPhase, RunSectionConfig, RuntimeConfig, RuntimeKind,
+    CrateRunError, DetectionResult, ErrorGuidance, Locale, PortsConfig, ProjectMetaConfig,
+    RunConfig, RunPhase, RunSectionConfig, RuntimeConfig, RuntimeKind,
 };
 use serde::{Deserialize, Serialize};
 
@@ -833,11 +833,20 @@ pub fn detect_project(root: &Path) -> Result<DetectionResult, CrateRunError> {
     let primary = found.first().cloned();
 
     let (proposed_config, proposed_toml) = if let Some((rt, ver, _)) = &primary {
-        let (install, command) = match rt {
+        let (install, command, env_map) = match rt {
             RuntimeKind::Node => detect_node_commands(root, node_pkg_json.as_ref()),
-            RuntimeKind::Python => detect_python_commands(root),
-            RuntimeKind::Rust => detect_rust_commands(root),
-            RuntimeKind::Go => detect_go_commands(root),
+            RuntimeKind::Python => {
+                let (i, c) = detect_python_commands(root);
+                (i, c, BTreeMap::new())
+            }
+            RuntimeKind::Rust => {
+                let (i, c) = detect_rust_commands(root);
+                (i, c, BTreeMap::new())
+            }
+            RuntimeKind::Go => {
+                let (i, c) = detect_go_commands(root);
+                (i, c, BTreeMap::new())
+            }
         };
         let cfg = RunConfig {
             project: None,
@@ -851,7 +860,7 @@ pub fn detect_project(root: &Path) -> Result<DetectionResult, CrateRunError> {
                 workdir: ".".into(),
                 timeout_s: None,
             },
-            env: BTreeMap::new(),
+            env: env_map.clone(),
             ports: None,
         };
         let mut toml_lines = vec![
@@ -869,6 +878,14 @@ pub fn detect_project(root: &Path) -> Result<DetectionResult, CrateRunError> {
         let cmd_json = serde_json::to_string(&command).unwrap_or_else(|_| "[]".into());
         toml_lines.push(format!("command = {cmd_json}"));
         toml_lines.push("workdir = \".\"".to_string());
+        if !env_map.is_empty() {
+            toml_lines.push(String::new());
+            toml_lines.push("[env]".to_string());
+            for (k, v) in &env_map {
+                let escaped = serde_json::to_string(v).unwrap_or_else(|_| "\"\"".into());
+                toml_lines.push(format!("{k} = {escaped}"));
+            }
+        }
         (Some(cfg), Some(toml_lines.join("\n")))
     } else {
         (None, None)
@@ -898,7 +915,7 @@ pub fn apply_project_preflight(root: &Path, mut cfg: RunConfig) -> RunConfig {
 
     if workdir.join("package.json").is_file() {
         let is_npm_run = is_npm_run_command(&cfg.run.command);
-        let missing_dirs = !workdir.join("node_modules").is_dir() || !workdir.join("dist").is_dir();
+        let missing_node_modules = !workdir.join("node_modules").is_dir();
         let has_npm_lock = workdir.join("package-lock.json").is_file()
             || workdir.join("npm-shrinkwrap.json").is_file();
         let replacing_ci_without_lock = !has_npm_lock
@@ -908,7 +925,9 @@ pub fn apply_project_preflight(root: &Path, mut cfg: RunConfig) -> RunConfig {
                 .as_deref()
                 .is_some_and(|args| args.len() >= 2 && args[0] == "npm" && args[1] == "ci");
 
-        if (is_npm_run && missing_dirs && cfg.run.install.is_none()) || replacing_ci_without_lock {
+        if (is_npm_run && missing_node_modules && cfg.run.install.is_none())
+            || replacing_ci_without_lock
+        {
             cfg.run.install = Some(vec!["npm".into(), "install".into()]);
         }
     }
@@ -1058,6 +1077,7 @@ fn is_npm_run_command(command: &[String]) -> bool {
                     && sub == "run"
                     && matches!(script.as_str(), "dev" | "start" | "preview")
         )
+        || matches!(command, [bin, ..] if bin == "npx")
 }
 
 fn node_needs_build_step(pkg: Option<&serde_json::Value>, command: &[String]) -> bool {
@@ -1087,10 +1107,101 @@ fn node_needs_build_step(pkg: Option<&serde_json::Value>, command: &[String]) ->
             .is_some_and(|s| s.contains("dist") || s.contains("build"))
 }
 
+fn is_valid_safe_env_name(name: &str) -> bool {
+    let valid_ident = name
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_uppercase() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+    if !valid_ident {
+        return false;
+    }
+    !["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL"]
+        .iter()
+        .any(|bad| name.contains(bad))
+}
+
+/// Mendeteksi apakah skrip npm diawali penetapan variabel environment gaya POSIX (mis. `NODE_ENV=production node ...`).
+pub fn script_uses_posix_inline_env(script: &str) -> bool {
+    let Some(first) = script.split_whitespace().next() else {
+        return false;
+    };
+    let Some((key, _val)) = first.split_once('=') else {
+        return false;
+    };
+    !key.is_empty()
+        && key.as_bytes()[0].is_ascii_uppercase()
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// Memisahkan awalan `VAR=nilai` dari perintah argv aman agar dapat berjalan lintas OS tanpa shell.
+pub fn parse_posix_inline_env_script(
+    script: &str,
+) -> Option<(BTreeMap<String, String>, Vec<String>)> {
+    let has_shell_op = script.chars().any(|c| {
+        matches!(
+            c,
+            '|' | ';' | '&' | '$' | '`' | '<' | '>' | '(' | ')' | '\n' | '\\' | '"' | '\''
+        )
+    });
+    if has_shell_op {
+        return None;
+    }
+    let tokens: Vec<&str> = script.split_whitespace().collect();
+    let mut env = BTreeMap::new();
+    let mut idx = 0usize;
+    while idx < tokens.len() {
+        if let Some((k, v)) = tokens[idx].split_once('=') {
+            if is_valid_safe_env_name(k) && v.len() <= 4096 {
+                env.insert(k.to_string(), v.to_string());
+                idx += 1;
+                continue;
+            }
+        }
+        break;
+    }
+    if env.is_empty() || idx >= tokens.len() || tokens.len() - idx > 64 {
+        return None;
+    }
+    let argv = tokens[idx..].iter().map(|s| (*s).to_string()).collect();
+    Some((env, argv))
+}
+
+fn wrap_windows_lifted_node_argv(argv: Vec<String>) -> Vec<String> {
+    let Some(first) = argv.first() else {
+        return argv;
+    };
+    let is_runtime = matches!(
+        first.to_ascii_lowercase().as_str(),
+        "node" | "npm" | "npx" | "pnpm" | "yarn" | "bun" | "deno"
+    );
+    if is_runtime || first.contains('/') || first.contains('\\') {
+        argv
+    } else {
+        let mut wrapped = Vec::with_capacity(argv.len() + 2);
+        wrapped.push("npx".into());
+        wrapped.push("--no-install".into());
+        wrapped.extend(argv);
+        wrapped
+    }
+}
+
 fn detect_node_commands(
     root: &Path,
     pkg_json: Option<&serde_json::Value>,
-) -> (Option<Vec<String>>, Vec<String>) {
+) -> (Option<Vec<String>>, Vec<String>, BTreeMap<String, String>) {
+    detect_node_commands_for_platform(root, pkg_json, cfg!(windows))
+}
+
+fn detect_node_commands_for_platform(
+    root: &Path,
+    pkg_json: Option<&serde_json::Value>,
+    is_windows: bool,
+) -> (Option<Vec<String>>, Vec<String>, BTreeMap<String, String>) {
     let scripts = pkg_json
         .and_then(|v| v.get("scripts"))
         .and_then(|s| s.as_object());
@@ -1099,22 +1210,65 @@ fn detect_node_commands(
     let has_npm_lock =
         root.join("package-lock.json").is_file() || root.join("npm-shrinkwrap.json").is_file();
 
-    let install = if !has_node_modules || !has_dist || !has_npm_lock {
-        Some(vec!["npm".into(), "install".into()])
-    } else {
-        Some(vec!["npm".into(), "ci".into()])
-    };
-
+    let mut env_map = BTreeMap::new();
     let command = match scripts {
-        Some(map) if map.contains_key("start") => vec!["npm".into(), "start".into()],
-        Some(map) if map.contains_key("dev") => vec!["npm".into(), "run".into(), "dev".into()],
+        Some(map) if map.contains_key("start") => {
+            let start_str = map.get("start").and_then(|v| v.as_str()).unwrap_or("");
+            let dev_str = map.get("dev").and_then(|v| v.as_str());
+            if is_windows && script_uses_posix_inline_env(start_str) {
+                if dev_str.is_some_and(|s| !script_uses_posix_inline_env(s)) {
+                    vec!["npm".into(), "run".into(), "dev".into()]
+                } else if let Some((extracted_env, argv)) = parse_posix_inline_env_script(start_str)
+                {
+                    env_map = extracted_env;
+                    wrap_windows_lifted_node_argv(argv)
+                } else {
+                    vec!["npm".into(), "start".into()]
+                }
+            } else {
+                vec!["npm".into(), "start".into()]
+            }
+        }
+        Some(map) if map.contains_key("dev") => {
+            let dev_str = map.get("dev").and_then(|v| v.as_str()).unwrap_or("");
+            if is_windows && script_uses_posix_inline_env(dev_str) {
+                if let Some((extracted_env, argv)) = parse_posix_inline_env_script(dev_str) {
+                    env_map = extracted_env;
+                    wrap_windows_lifted_node_argv(argv)
+                } else {
+                    vec!["npm".into(), "run".into(), "dev".into()]
+                }
+            } else {
+                vec!["npm".into(), "run".into(), "dev".into()]
+            }
+        }
         Some(map) if map.contains_key("preview") => {
-            vec!["npm".into(), "run".into(), "preview".into()]
+            let prev_str = map.get("preview").and_then(|v| v.as_str()).unwrap_or("");
+            if is_windows && script_uses_posix_inline_env(prev_str) {
+                if let Some((extracted_env, argv)) = parse_posix_inline_env_script(prev_str) {
+                    env_map = extracted_env;
+                    wrap_windows_lifted_node_argv(argv)
+                } else {
+                    vec!["npm".into(), "run".into(), "preview".into()]
+                }
+            } else {
+                vec!["npm".into(), "run".into(), "preview".into()]
+            }
         }
         _ => detect_node_fallback_command(root, pkg_json),
     };
 
-    (install, command)
+    let install = if !has_node_modules {
+        Some(vec!["npm".into(), "install".into()])
+    } else if has_dist && has_npm_lock {
+        Some(vec!["npm".into(), "ci".into()])
+    } else if !has_npm_lock && node_needs_build_step(pkg_json, &command) {
+        Some(vec!["npm".into(), "install".into()])
+    } else {
+        None
+    };
+
+    (install, command, env_map)
 }
 
 fn detect_node_fallback_command(root: &Path, pkg_json: Option<&serde_json::Value>) -> Vec<String> {
@@ -1509,9 +1663,93 @@ fn extract_digits_version(raw: &str) -> Option<String> {
     }
 }
 
+fn extract_windows_unrecognized_cmd(stderr_text: &str) -> Option<&str> {
+    const MARKERS: [&str; 2] = [
+        "is not recognized as an internal or external command",
+        "is not recognized as the name of a cmdlet",
+    ];
+    for marker in MARKERS {
+        let Some(marker_idx) = stderr_text.find(marker) else {
+            continue;
+        };
+        let prefix = stderr_text[..marker_idx].trim_end();
+        for quote in ['\'', '"'] {
+            if let Some(without_end) = prefix.strip_suffix(quote) {
+                if let Some(start) = without_end.rfind(quote) {
+                    let name = without_end[start + 1..].trim();
+                    if !name.is_empty() {
+                        return Some(name);
+                    }
+                }
+            }
+        }
+        if let Some(tok) = prefix.split_whitespace().last() {
+            let clean = tok.trim_matches(|c| c == '\'' || c == '"' || c == ':');
+            if !clean.is_empty() {
+                return Some(clean);
+            }
+        }
+    }
+    None
+}
+
+fn is_uppercase_env_ident(name: &str) -> bool {
+    name.len() >= 2
+        && name.as_bytes()[0].is_ascii_uppercase()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn is_likely_env_var_name(name: &str) -> bool {
+    if !is_uppercase_env_ident(name) {
+        return false;
+    }
+    name.contains('_')
+        || matches!(
+            name,
+            "PORT"
+                | "HOST"
+                | "DEBUG"
+                | "ENV"
+                | "MODE"
+                | "CI"
+                | "TZ"
+                | "LANG"
+                | "RUSTFLAGS"
+                | "BROWSER"
+                | "HTTPS"
+                | "STAGE"
+                | "PROFILE"
+                | "TARGET"
+                | "DISPLAY"
+        )
+}
+
+fn extract_windows_inline_env_var<'a>(stderr_text: &'a str, cmd: &'a str) -> Option<&'a str> {
+    if let Some((lhs, _)) = cmd.split_once('=') {
+        if is_uppercase_env_ident(lhs) {
+            return Some(lhs);
+        }
+    }
+    if is_likely_env_var_name(cmd) {
+        return Some(cmd);
+    }
+    if is_uppercase_env_ident(cmd) && stderr_text.contains(&format!("{cmd}=")) {
+        return Some(cmd);
+    }
+    None
+}
+
 /// Analisis galat deterministik luring untuk memberi langkah perbaikan (UX-12, FR-14).
 pub fn diagnose_stderr(stderr_text: &str) -> Vec<ErrorGuidance> {
+    diagnose_stderr_for_locale(stderr_text, Locale::Id)
+}
+
+/// Analisis galat deterministik luring dengan dukungan bahasa Indonesia dan Inggris.
+pub fn diagnose_stderr_for_locale(stderr_text: &str, locale: Locale) -> Vec<ErrorGuidance> {
     let mut out = Vec::new();
+    let en = locale == Locale::En;
 
     if let Some(idx) = stderr_text.find("Cannot find module '") {
         let rest = &stderr_text[idx + "Cannot find module '".len()..];
@@ -1520,12 +1758,27 @@ pub fn diagnose_stderr(stderr_text: &str) -> Vec<ErrorGuidance> {
             if !pkg.starts_with('.') && !pkg.contains('/') {
                 out.push(ErrorGuidance {
                     code: "NODE_MISSING_MODULE".into(),
-                    title: format!("Paket Node '{pkg}' belum terpasang"),
-                    cause: "Modul diimpor oleh kode tetapi belum ada di node_modules proyek.".into(),
-                    steps: vec![
-                        format!("Tambahkan '{pkg}' ke package.json atau jalankan tahap install."),
-                        "Untuk repo Belum tepercaya, install dilakukan di dalam sandbox dengan --ignore-scripts (FR-49).".into(),
-                    ],
+                    title: if en {
+                        format!("Node package '{pkg}' is not installed")
+                    } else {
+                        format!("Paket Node '{pkg}' belum terpasang")
+                    },
+                    cause: if en {
+                        "The module is imported by the project but missing from node_modules.".into()
+                    } else {
+                        "Modul diimpor oleh kode tetapi belum ada di node_modules proyek.".into()
+                    },
+                    steps: if en {
+                        vec![
+                            format!("Add '{pkg}' to package.json or run the install step."),
+                            "For Untrusted repos, installation runs inside the sandbox with --ignore-scripts.".into(),
+                        ]
+                    } else {
+                        vec![
+                            format!("Tambahkan '{pkg}' ke package.json atau jalankan tahap install."),
+                            "Untuk repo Belum tepercaya, install dilakukan di dalam sandbox dengan --ignore-scripts.".into(),
+                        ]
+                    },
                     suggested_command: Some(vec![
                         "npm".into(),
                         "install".into(),
@@ -1540,12 +1793,27 @@ pub fn diagnose_stderr(stderr_text: &str) -> Vec<ErrorGuidance> {
     if stderr_text.contains("ENETUNREACH") || stderr_text.contains("EAI_AGAIN") {
         out.push(ErrorGuidance {
             code: "SANDBOX_NETWORK_DISABLED".into(),
-            title: "Koneksi jaringan keluar diblokir oleh sandbox".into(),
-            cause: "Sandbox berjalan dengan --network=none secara default (FR-09).".into(),
-            steps: vec![
-                "Pastikan dependensi sudah ter-cache atau terpasang sebelum tahap run.".into(),
-                "Periksa apakah kode mencoba menghubungi host pihak ketiga tanpa izin.".into(),
-            ],
+            title: if en {
+                "Outbound network access is disabled by the sandbox".into()
+            } else {
+                "Koneksi jaringan keluar diblokir oleh sandbox".into()
+            },
+            cause: if en {
+                "The container sandbox runs with --network=none by default.".into()
+            } else {
+                "Sandbox berjalan dengan --network=none secara default.".into()
+            },
+            steps: if en {
+                vec![
+                    "Ensure dependencies are cached or installed before the run step.".into(),
+                    "Check whether the code contacts external hosts without approval.".into(),
+                ]
+            } else {
+                vec![
+                    "Pastikan dependensi sudah ter-cache atau terpasang sebelum tahap run.".into(),
+                    "Periksa apakah kode mencoba menghubungi host pihak ketiga tanpa izin.".into(),
+                ]
+            },
             suggested_command: None,
         });
     }
@@ -1553,14 +1821,27 @@ pub fn diagnose_stderr(stderr_text: &str) -> Vec<ErrorGuidance> {
     if stderr_text.contains("EADDRINUSE") {
         out.push(ErrorGuidance {
             code: "PORT_CONFLICT".into(),
-            title: "Port sudah dipakai proses lain".into(),
-            cause: "Layanan lain di mesin sedang mendengarkan port yang sama (FR-51).".into(),
-            steps: vec![
-                "Hentikan proses yang memakai port tersebut atau ubah port di .craterun.toml."
-                    .into(),
-                "Publikasi port sandbox selalu dibatasi ke 127.0.0.1 atas persetujuan pengguna."
-                    .into(),
-            ],
+            title: if en {
+                "Port is already in use by another process".into()
+            } else {
+                "Port sudah dipakai proses lain".into()
+            },
+            cause: if en {
+                "Another local service is already listening on the same port.".into()
+            } else {
+                "Layanan lain di mesin sedang mendengarkan port yang sama.".into()
+            },
+            steps: if en {
+                vec![
+                    "Stop the process using that port or configure a different port in .craterun.toml.".into(),
+                    "Sandbox port publishing is always bound to 127.0.0.1 with explicit approval.".into(),
+                ]
+            } else {
+                vec![
+                    "Hentikan proses yang memakai port tersebut atau ubah port di .craterun.toml.".into(),
+                    "Publikasi port sandbox selalu dibatasi ke 127.0.0.1 atas persetujuan pengguna.".into(),
+                ]
+            },
             suggested_command: None,
         });
     }
@@ -1568,14 +1849,29 @@ pub fn diagnose_stderr(stderr_text: &str) -> Vec<ErrorGuidance> {
     if stderr_text.contains("ffmpeg") || stderr_text.contains("libssl") {
         out.push(ErrorGuidance {
             code: "SYSTEM_DEPENDENCY_MISSING".into(),
-            title: "Dependensi sistem (ffmpeg/libssl) tidak ditemukan".into(),
-            cause: "Proyek membutuhkan pustaka atau biner sistem di luar runtime bahasa (FR-14)."
-                .into(),
-            steps: vec![
-                "Linux: pasang lewat paket distro (misalnya apt/dnf).".into(),
-                "macOS: pasang lewat Homebrew. Windows: pasang lewat winget/choco.".into(),
-                "CrateRun tidak menjalankan installer sistem secara otomatis.".into(),
-            ],
+            title: if en {
+                "System dependency (ffmpeg/libssl) not found".into()
+            } else {
+                "Dependensi sistem (ffmpeg/libssl) tidak ditemukan".into()
+            },
+            cause: if en {
+                "The project requires an OS library or binary outside the language runtime.".into()
+            } else {
+                "Proyek membutuhkan pustaka atau biner sistem di luar runtime bahasa.".into()
+            },
+            steps: if en {
+                vec![
+                    "Linux: install via your distro package manager (apt/dnf/pacman).".into(),
+                    "macOS: install via Homebrew. Windows: install via winget or choco.".into(),
+                    "CrateRun does not run system installers automatically.".into(),
+                ]
+            } else {
+                vec![
+                    "Linux: pasang lewat paket distro (misalnya apt/dnf).".into(),
+                    "macOS: pasang lewat Homebrew. Windows: pasang lewat winget/choco.".into(),
+                    "CrateRun tidak menjalankan installer sistem secara otomatis.".into(),
+                ]
+            },
             suggested_command: None,
         });
     }
@@ -1583,14 +1879,27 @@ pub fn diagnose_stderr(stderr_text: &str) -> Vec<ErrorGuidance> {
     if stderr_text.contains("Missing script: \"start\"") {
         out.push(ErrorGuidance {
             code: "NODE_MISSING_START_SCRIPT".into(),
-            title: "Skrip 'start' tidak ditemukan di package.json".into(),
-            cause: "Proyek ini tidak mendefinisikan skrip 'start'; proyek Vite/web modern umumnya memakai 'dev'."
-                .into(),
-            steps: vec![
-                "Pastikan node_modules sudah terpasang lewat npm install.".into(),
-                "Gunakan perintah npm run dev di .craterun.toml atau periksa bagian scripts pada package.json."
-                    .into(),
-            ],
+            title: if en {
+                "Missing 'start' script in package.json".into()
+            } else {
+                "Skrip 'start' tidak ditemukan di package.json".into()
+            },
+            cause: if en {
+                "This project has no 'start' script; Vite and modern web projects usually define 'dev'.".into()
+            } else {
+                "Proyek ini tidak mendefinisikan skrip 'start'; proyek Vite/web modern umumnya memakai 'dev'.".into()
+            },
+            steps: if en {
+                vec![
+                    "Make sure node_modules is installed via npm install.".into(),
+                    "Use npm run dev in .craterun.toml or check the scripts section in package.json.".into(),
+                ]
+            } else {
+                vec![
+                    "Pastikan node_modules sudah terpasang lewat npm install.".into(),
+                    "Gunakan perintah npm run dev di .craterun.toml atau periksa bagian scripts pada package.json.".into(),
+                ]
+            },
             suggested_command: Some(vec!["npm".into(), "run".into(), "dev".into()]),
         });
     }
@@ -1602,34 +1911,87 @@ pub fn diagnose_stderr(stderr_text: &str) -> Vec<ErrorGuidance> {
     {
         out.push(ErrorGuidance {
             code: "NPM_CI_LOCKFILE_ERROR".into(),
-            title: "Perintah npm ci gagal karena lockfile tidak tersedia atau tidak sinkron".into(),
-            cause: "npm ci membutuhkan package-lock.json yang cocok persis dengan package.json."
-                .into(),
-            steps: vec![
-                "Jalankan npm install terlebih dulu agar node_modules terbentuk sebelum npm start atau npm run dev."
-                    .into(),
-            ],
+            title: if en {
+                "npm ci failed because the lockfile is missing or out of sync".into()
+            } else {
+                "Perintah npm ci gagal karena lockfile tidak tersedia atau tidak sinkron".into()
+            },
+            cause: if en {
+                "npm ci requires package-lock.json to match package.json exactly.".into()
+            } else {
+                "npm ci membutuhkan package-lock.json yang cocok persis dengan package.json.".into()
+            },
+            steps: if en {
+                vec!["Run npm install first so node_modules is created before starting the project.".into()]
+            } else {
+                vec!["Jalankan npm install terlebih dulu agar node_modules terbentuk sebelum npm start atau npm run dev.".into()]
+            },
             suggested_command: Some(vec!["npm".into(), "install".into()]),
         });
     }
 
+    let win_unrecognized = extract_windows_unrecognized_cmd(stderr_text);
+    let win_inline_env_var =
+        win_unrecognized.and_then(|cmd| extract_windows_inline_env_var(stderr_text, cmd));
+    if let Some(env_var) = win_inline_env_var {
+        out.push(ErrorGuidance {
+            code: "WINDOWS_INLINE_ENV_SYNTAX".into(),
+            title: if en {
+                format!("Unix inline environment syntax ('{env_var}=...') is not recognized on Windows")
+            } else {
+                format!("Sintaks variabel environment Unix ('{env_var}=...') tidak dikenali di Windows")
+            },
+            cause: if en {
+                "The npm script uses Linux/macOS inline VAR=value syntax, which Windows cmd.exe treats as a command name.".into()
+            } else {
+                "Skrip npm memakai sintaks Linux/macOS (mis. NODE_ENV=production node ...) yang dianggap nama perintah oleh cmd.exe di Windows.".into()
+            },
+            steps: if en {
+                vec![
+                    "Use npm run dev in the Run config tab if the project provides a dev script.".into(),
+                    format!("Or define {env_var} under [env] in .craterun.toml and run the target command directly (e.g. node server/index.js)."),
+                    "For cross-platform scripts in package.json, wrap inline env vars with cross-env.".into(),
+                ]
+            } else {
+                vec![
+                    "Gunakan npm run dev di tab Run config apabila proyek menyediakan skrip dev.".into(),
+                    format!("Atau pindahkan {env_var} ke bagian [env] pada .craterun.toml lalu jalankan perintah langsung (mis. node server/index.js)."),
+                    "Untuk skrip lintas OS di package.json, gunakan paket cross-env.".into(),
+                ]
+            },
+            suggested_command: Some(vec!["npm".into(), "run".into(), "dev".into()]),
+        });
+    }
+
     let missing_node_tool = stderr_text.contains("Cannot find package")
-        || stderr_text.contains("is not recognized as an internal or external command")
+        || (win_unrecognized.is_some() && win_inline_env_var.is_none())
         || stderr_text.contains("vite: not found")
         || (stderr_text.contains("ENOENT")
             && (stderr_text.contains("node_modules") || stderr_text.contains("dist")));
     if missing_node_tool {
         out.push(ErrorGuidance {
             code: "NODE_DEPS_OR_BUILD_MISSING".into(),
-            title: "Direktori node_modules atau dist belum tersedia".into(),
-            cause: "Dependensi atau hasil build proyek Node belum terpasang sebelum perintah pengembangan dijalankan."
-                .into(),
-            steps: vec![
-                "Jalankan npm install sebelum memulai pengembangan dengan npm start atau npm run dev."
-                    .into(),
-                "Bila proyek memakai tahap build untuk membuat dist, jalankan npm run build setelah npm install."
-                    .into(),
-            ],
+            title: if en {
+                "Node dependencies or build output (node_modules / dist) missing".into()
+            } else {
+                "Direktori node_modules atau dist belum tersedia".into()
+            },
+            cause: if en {
+                "Project dependencies or compiled build artifacts are missing before running the command.".into()
+            } else {
+                "Dependensi atau hasil build proyek Node belum terpasang sebelum perintah pengembangan dijalankan.".into()
+            },
+            steps: if en {
+                vec![
+                    "Run npm install before starting with npm start or npm run dev.".into(),
+                    "If the project serves built assets from dist, run npm run build after npm install.".into(),
+                ]
+            } else {
+                vec![
+                    "Jalankan npm install sebelum memulai pengembangan dengan npm start atau npm run dev.".into(),
+                    "Bila proyek memakai tahap build untuk membuat dist, jalankan npm run build setelah npm install.".into(),
+                ]
+            },
             suggested_command: Some(vec!["npm".into(), "install".into()]),
         });
     }
@@ -1637,12 +1999,21 @@ pub fn diagnose_stderr(stderr_text: &str) -> Vec<ErrorGuidance> {
     if stderr_text.contains("could not determine which binary to run") {
         out.push(ErrorGuidance {
             code: "RUST_MULTIPLE_BINS".into(),
-            title: "Cargo menemukan lebih dari satu target biner".into(),
-            cause: "Proyek Rust ini memiliki beberapa target [[bin]] tanpa default-run.".into(),
-            steps: vec![
-                "Tambahkan --bin <nama_biner> pada perintah run di .craterun.toml atau atur default-run di Cargo.toml."
-                    .into(),
-            ],
+            title: if en {
+                "Cargo found multiple binary targets".into()
+            } else {
+                "Cargo menemukan lebih dari satu target biner".into()
+            },
+            cause: if en {
+                "This Rust crate defines multiple [[bin]] targets without default-run.".into()
+            } else {
+                "Proyek Rust ini memiliki beberapa target [[bin]] tanpa default-run.".into()
+            },
+            steps: if en {
+                vec!["Add --bin <binary_name> to the run command in .craterun.toml or set default-run in Cargo.toml.".into()]
+            } else {
+                vec!["Tambahkan --bin <nama_biner> pada perintah run di .craterun.toml atau atur default-run di Cargo.toml.".into()]
+            },
             suggested_command: None,
         });
     }
@@ -1650,13 +2021,21 @@ pub fn diagnose_stderr(stderr_text: &str) -> Vec<ErrorGuidance> {
     if stderr_text.contains("a bin target must be available for `cargo run`") {
         out.push(ErrorGuidance {
             code: "RUST_NO_BIN_TARGET".into(),
-            title: "Crate Rust ini tidak memiliki target biner untuk cargo run".into(),
-            cause: "Cargo.toml hanya mendefinisikan library (src/lib.rs) tanpa src/main.rs atau [[bin]]."
-                .into(),
-            steps: vec![
-                "Jalankan cargo test atau tentukan contoh/biner yang tepat di .craterun.toml."
-                    .into(),
-            ],
+            title: if en {
+                "This Rust crate has no binary target for cargo run".into()
+            } else {
+                "Crate Rust ini tidak memiliki target biner untuk cargo run".into()
+            },
+            cause: if en {
+                "Cargo.toml defines a library (src/lib.rs) without src/main.rs or [[bin]].".into()
+            } else {
+                "Cargo.toml hanya mendefinisikan library (src/lib.rs) tanpa src/main.rs atau [[bin]].".into()
+            },
+            steps: if en {
+                vec!["Run cargo test or point .craterun.toml to an example or binary target.".into()]
+            } else {
+                vec!["Jalankan cargo test atau tentukan contoh/biner yang tepat di .craterun.toml.".into()]
+            },
             suggested_command: Some(vec!["cargo".into(), "test".into()]),
         });
     }
@@ -1664,12 +2043,21 @@ pub fn diagnose_stderr(stderr_text: &str) -> Vec<ErrorGuidance> {
     if stderr_text.contains("missing go.sum entry") {
         out.push(ErrorGuidance {
             code: "GO_MISSING_GOSUM".into(),
-            title: "Checksum modul di go.sum belum lengkap".into(),
-            cause: "go.mod merujuk modul yang entri go.sum-nya belum sinkron.".into(),
-            steps: vec![
-                "Jalankan go mod tidy sebelum go run agar go.sum diperbarui dan modul diunduh."
-                    .into(),
-            ],
+            title: if en {
+                "Missing module checksum entry in go.sum".into()
+            } else {
+                "Checksum modul di go.sum belum lengkap".into()
+            },
+            cause: if en {
+                "go.mod references a module whose go.sum entry is missing or out of sync.".into()
+            } else {
+                "go.mod merujuk modul yang entri go.sum-nya belum sinkron.".into()
+            },
+            steps: if en {
+                vec!["Run go mod tidy before go run so go.sum is updated and modules are downloaded.".into()]
+            } else {
+                vec!["Jalankan go mod tidy sebelum go run agar go.sum diperbarui dan modul diunduh.".into()]
+            },
             suggested_command: Some(vec!["go".into(), "mod".into(), "tidy".into()]),
         });
     }
@@ -1679,10 +2067,21 @@ pub fn diagnose_stderr(stderr_text: &str) -> Vec<ErrorGuidance> {
     {
         out.push(ErrorGuidance {
             code: "GO_MISSING_MODULE".into(),
-            title: "Dependensi modul Go belum terunduh".into(),
-            cause: "Paket Go yang diimpor belum tersedia di cache modul atau direktori vendor."
-                .into(),
-            steps: vec!["Jalankan go mod download sebelum menjalankan proyek Go.".into()],
+            title: if en {
+                "Go module dependencies have not been downloaded".into()
+            } else {
+                "Dependensi modul Go belum terunduh".into()
+            },
+            cause: if en {
+                "Imported Go packages are missing from the module cache or vendor directory.".into()
+            } else {
+                "Paket Go yang diimpor belum tersedia di cache modul atau direktori vendor.".into()
+            },
+            steps: if en {
+                vec!["Run go mod download before running the Go project.".into()]
+            } else {
+                vec!["Jalankan go mod download sebelum menjalankan proyek Go.".into()]
+            },
             suggested_command: Some(vec!["go".into(), "mod".into(), "download".into()]),
         });
     }
@@ -1690,13 +2089,21 @@ pub fn diagnose_stderr(stderr_text: &str) -> Vec<ErrorGuidance> {
     if stderr_text.contains("no Go files in") {
         out.push(ErrorGuidance {
             code: "GO_NO_ROOT_FILES".into(),
-            title: "Tidak ada berkas .go di direktori target".into(),
-            cause: "Entrypoint proyek Go kemungkinan berada di subfolder seperti ./cmd/<nama>."
-                .into(),
-            steps: vec![
-                "Periksa folder cmd/ lalu arahkan perintah go run ke paket utama di .craterun.toml."
-                    .into(),
-            ],
+            title: if en {
+                "No .go source files in the target directory".into()
+            } else {
+                "Tidak ada berkas .go di direktori target".into()
+            },
+            cause: if en {
+                "The Go entrypoint likely lives in a subdirectory such as ./cmd/<name>.".into()
+            } else {
+                "Entrypoint proyek Go kemungkinan berada di subfolder seperti ./cmd/<nama>.".into()
+            },
+            steps: if en {
+                vec!["Check the cmd/ folder and point go run to the main package in .craterun.toml.".into()]
+            } else {
+                vec!["Periksa folder cmd/ lalu arahkan perintah go run ke paket utama di .craterun.toml.".into()]
+            },
             suggested_command: None,
         });
     }
@@ -1708,13 +2115,21 @@ pub fn diagnose_stderr(stderr_text: &str) -> Vec<ErrorGuidance> {
             if !module.is_empty() {
                 out.push(ErrorGuidance {
                     code: "PYTHON_MISSING_MODULE".into(),
-                    title: format!("Modul Python '{module}' belum terpasang"),
-                    cause: "Dependensi dari requirements.txt belum terpasang di environment Python aktif."
-                        .into(),
-                    steps: vec![
-                        "Pasang dependensi lewat python -m pip install -r requirements.txt di dalam .venv proyek."
-                            .into(),
-                    ],
+                    title: if en {
+                        format!("Python module '{module}' is not installed")
+                    } else {
+                        format!("Modul Python '{module}' belum terpasang")
+                    },
+                    cause: if en {
+                        "Dependencies from requirements.txt are missing from the active Python environment.".into()
+                    } else {
+                        "Dependensi dari requirements.txt belum terpasang di environment Python aktif.".into()
+                    },
+                    steps: if en {
+                        vec!["Install dependencies via python -m pip install -r requirements.txt inside the project .venv.".into()]
+                    } else {
+                        vec!["Pasang dependensi lewat python -m pip install -r requirements.txt di dalam .venv proyek.".into()]
+                    },
                     suggested_command: Some(vec![
                         "python".into(),
                         "-m".into(),
@@ -1731,13 +2146,21 @@ pub fn diagnose_stderr(stderr_text: &str) -> Vec<ErrorGuidance> {
     if stderr_text.contains("externally-managed-environment") {
         out.push(ErrorGuidance {
             code: "PYTHON_EXTERNALLY_MANAGED".into(),
-            title: "Python sistem menolak pemasangan pip global (PEP 668)".into(),
-            cause: "Distro Linux/macOS ini mewajibkan virtual environment (.venv) untuk pip install."
-                .into(),
-            steps: vec![
-                "Siapkan .venv proyek terlebih dulu lewat python -m venv .venv lalu jalankan ulang Pratinjau."
-                    .into(),
-            ],
+            title: if en {
+                "System Python blocks global pip installs (PEP 668)".into()
+            } else {
+                "Python sistem menolak pemasangan pip global (PEP 668)".into()
+            },
+            cause: if en {
+                "This OS requires a virtual environment (.venv) for pip installations.".into()
+            } else {
+                "Distro Linux/macOS ini mewajibkan virtual environment (.venv) untuk pip install.".into()
+            },
+            steps: if en {
+                vec!["Create a project .venv via python -m venv .venv and reopen Preview run.".into()]
+            } else {
+                vec!["Siapkan .venv proyek terlebih dulu lewat python -m venv .venv lalu jalankan ulang Pratinjau.".into()]
+            },
             suggested_command: Some(vec![
                 "python".into(),
                 "-m".into(),
@@ -1752,12 +2175,21 @@ pub fn diagnose_stderr(stderr_text: &str) -> Vec<ErrorGuidance> {
     {
         out.push(ErrorGuidance {
             code: "PYTHON_VENV_OR_PIP_MISSING".into(),
-            title: "Modul venv/pip belum terpasang pada Python host".into(),
-            cause: "Instalasi Python host belum menyertakan paket python3-venv atau pip.".into(),
-            steps: vec![
-                "Pada Debian/Ubuntu, pasang paket python3-venv atau python3-pip lalu jalankan ulang."
-                    .into(),
-            ],
+            title: if en {
+                "Python venv or pip module is missing on host".into()
+            } else {
+                "Modul venv/pip belum terpasang pada Python host".into()
+            },
+            cause: if en {
+                "The host Python installation does not include python3-venv or pip.".into()
+            } else {
+                "Instalasi Python host belum menyertakan paket python3-venv atau pip.".into()
+            },
+            steps: if en {
+                vec!["On Debian/Ubuntu, install python3-venv or python3-pip and retry.".into()]
+            } else {
+                vec!["Pada Debian/Ubuntu, pasang paket python3-venv atau python3-pip lalu jalankan ulang.".into()]
+            },
             suggested_command: None,
         });
     }
@@ -2102,5 +2534,94 @@ mod tests {
 
         let p = diagnose_stderr("ModuleNotFoundError: No module named 'flask'");
         assert!(p.iter().any(|g| g.code == "PYTHON_MISSING_MODULE"));
+    }
+
+    #[test]
+    fn error_diagnoser_identifies_windows_inline_env_syntax_without_false_npm_install() {
+        let stderr = "'NODE_ENV' is not recognized as an internal or external command,\noperable program or batch file.";
+        let id_list = diagnose_stderr_for_locale(stderr, Locale::Id);
+        assert!(id_list
+            .iter()
+            .any(|g| g.code == "WINDOWS_INLINE_ENV_SYNTAX"));
+        assert!(!id_list
+            .iter()
+            .any(|g| g.code == "NODE_DEPS_OR_BUILD_MISSING"));
+
+        let en_list = diagnose_stderr_for_locale(stderr, Locale::En);
+        assert!(en_list
+            .iter()
+            .any(|g| g.code == "WINDOWS_INLINE_ENV_SYNTAX"));
+        assert!(en_list[0].title.contains("NODE_ENV"));
+        assert!(en_list[0].title.contains("Windows"));
+
+        let missing_cli = "'vite' is not recognized as an internal or external command,";
+        let cli_list = diagnose_stderr_for_locale(missing_cli, Locale::En);
+        assert!(cli_list
+            .iter()
+            .any(|g| g.code == "NODE_DEPS_OR_BUILD_MISSING"));
+        assert!(!cli_list
+            .iter()
+            .any(|g| g.code == "WINDOWS_INLINE_ENV_SYNTAX"));
+
+        let ps_stderr = "NODE_ENV=production : The term 'NODE_ENV=production' is not recognized as the name of a cmdlet, function, script file, or operable program.";
+        let ps_list = diagnose_stderr_for_locale(ps_stderr, Locale::En);
+        assert!(ps_list
+            .iter()
+            .any(|g| g.code == "WINDOWS_INLINE_ENV_SYNTAX"));
+        assert!(!ps_list
+            .iter()
+            .any(|g| g.code == "NODE_DEPS_OR_BUILD_MISSING"));
+        assert!(ps_list[0].title.contains("NODE_ENV"));
+
+        let custom_var_stderr =
+            "> FOO=bar node app.js\n'FOO' is not recognized as an internal or external command,";
+        let custom_list = diagnose_stderr_for_locale(custom_var_stderr, Locale::Id);
+        assert!(custom_list
+            .iter()
+            .any(|g| g.code == "WINDOWS_INLINE_ENV_SYNTAX"));
+        assert!(!custom_list
+            .iter()
+            .any(|g| g.code == "NODE_DEPS_OR_BUILD_MISSING"));
+    }
+
+    #[test]
+    fn detect_node_handles_posix_inline_env_scripts_on_windows() {
+        let tmp =
+            std::env::temp_dir().join(format!("craterun-det-win-env-{}", craterun_core::new_id()));
+        fs::create_dir_all(tmp.join("node_modules")).unwrap();
+        let pkg: serde_json::Value = serde_json::from_str(
+            r#"{"scripts":{"dev":"node server/index.js","build":"vite build","start":"NODE_ENV=production node server/index.js"}}"#,
+        )
+        .unwrap();
+        let (install, cmd, env) = detect_node_commands_for_platform(&tmp, Some(&pkg), true);
+        assert_eq!(install, None);
+        assert_eq!(cmd, vec!["npm", "run", "dev"]);
+        assert!(env.is_empty());
+
+        // When no dev script exists, Windows lifts inline env vars into [env] and direct argv.
+        let pkg_start_only: serde_json::Value = serde_json::from_str(
+            r#"{"scripts":{"start":"NODE_ENV=production PORT=3001 node server/index.js"}}"#,
+        )
+        .unwrap();
+        let (install2, cmd2, env2) =
+            detect_node_commands_for_platform(&tmp, Some(&pkg_start_only), true);
+        assert_eq!(install2, None);
+        assert_eq!(cmd2, vec!["node", "server/index.js"]);
+        assert_eq!(env2.get("NODE_ENV").map(String::as_str), Some("production"));
+        assert_eq!(env2.get("PORT").map(String::as_str), Some("3001"));
+
+        // Local npm binaries like tsx are wrapped with npx --no-install so Windows resolves node_modules/.bin.
+        let pkg_local_bin: serde_json::Value =
+            serde_json::from_str(r#"{"scripts":{"dev":"NODE_ENV=development tsx src/index.ts"}}"#)
+                .unwrap();
+        let (install3, cmd3, env3) =
+            detect_node_commands_for_platform(&tmp, Some(&pkg_local_bin), true);
+        assert_eq!(install3, None);
+        assert_eq!(cmd3, vec!["npx", "--no-install", "tsx", "src/index.ts"]);
+        assert_eq!(
+            env3.get("NODE_ENV").map(String::as_str),
+            Some("development")
+        );
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

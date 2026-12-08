@@ -206,6 +206,7 @@ mod tests {
             assert!(contrast_ratio(p.trusted, p.trusted_bg) >= 4.5);
             assert!(contrast_ratio(p.warning, p.warning_bg) >= 4.5);
             assert!(contrast_ratio(p.sandbox, p.sandbox_bg) >= 4.5);
+            assert!(contrast_ratio(p.text_primary, p.sandbox_border) >= 4.5);
             assert!(contrast_ratio(p.error, p.error_bg) >= 4.5);
             for syn in [
                 p.syn_keyword,

@@ -302,6 +302,7 @@ pub fn render_snippets(
     }
 
     let detail_pane = if let Some(detail) = app.selected_snippet.as_ref() {
+        let copy_body = detail.body.clone();
         surface_card(pal)
             .flex_1()
             .min_w_0()
@@ -336,13 +337,29 @@ pub fn render_snippets(
                                     .child(detail.snippet.description.clone()),
                             ),
                     )
-                    .child(div().flex_shrink_0().child(trust_badge(
-                        detail.snippet.trust_level,
-                        false,
-                        loc,
-                        pal,
-                        ty,
-                    ))),
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(secondary_button(
+                                "snip-copy-btn",
+                                tr(loc, "snippets.copy_btn"),
+                                false,
+                                true,
+                                pal,
+                                ty,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.copy_text_with_toast(
+                                        copy_body.clone(),
+                                        "snippets.copied",
+                                        cx,
+                                    );
+                                }),
+                            ))
+                            .child(trust_badge(detail.snippet.trust_level, false, loc, pal, ty)),
+                    ),
             )
             .child({
                 let lang = detect_language(&detail.snippet.language);
