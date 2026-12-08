@@ -36,6 +36,10 @@ actions!(
         CloseModal,
         FocusNext,
         FocusPrev,
+        CopySelection,
+        SaveActive,
+        EditorUndo,
+        EditorRedo,
     ]
 );
 
@@ -50,7 +54,26 @@ pub fn bind_app_keys(cx: &mut gpui::App) {
         KeyBinding::new("escape", CloseModal, None),
         KeyBinding::new("tab", FocusNext, None),
         KeyBinding::new("shift-tab", FocusPrev, None),
+        KeyBinding::new("ctrl-c", CopySelection, None),
+        KeyBinding::new("cmd-c", CopySelection, None),
+        KeyBinding::new("ctrl-s", SaveActive, None),
+        KeyBinding::new("cmd-s", SaveActive, None),
+        KeyBinding::new("ctrl-z", EditorUndo, None),
+        KeyBinding::new("cmd-z", EditorUndo, None),
+        KeyBinding::new("ctrl-y", EditorRedo, None),
+        KeyBinding::new("cmd-y", EditorRedo, None),
+        KeyBinding::new("ctrl-shift-z", EditorRedo, None),
+        KeyBinding::new("cmd-shift-z", EditorRedo, None),
     ]);
+}
+
+const MAX_DOC_UNDO: usize = 200;
+
+#[derive(Debug, Clone)]
+pub struct EditorDocSnapshot {
+    pub lines: Vec<String>,
+    pub selected_line: usize,
+    pub cursor: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,12 +196,16 @@ pub struct CrateRunApp {
     pub log_guidance: Vec<ErrorGuidance>,
     pub filtered_log_indices: Vec<usize>,
     pub console_scroll: UniformListScrollHandle,
+    pub log_selection_anchor: Option<usize>,
+    pub log_selection_end: Option<usize>,
+    pub log_dragging_selection: bool,
 
     // Files & lightweight editor state
     pub fs_current_dir: String,
     pub fs_entries: Vec<FsTreeEntry>,
     pub fs_search_input: Entity<TextInput>,
     pub fs_search_results: Vec<FsSearchMatch>,
+    pub fs_show_new_entry: bool,
     pub fs_new_entry_input: Entity<TextInput>,
     pub fs_selected_file: Option<FsReadPayload>,
     pub fs_editing: bool,
@@ -186,6 +213,11 @@ pub struct CrateRunApp {
     pub fs_editor_selected_line: usize,
     pub fs_line_input: Entity<TextInput>,
     pub fs_confirm_exec_save: bool,
+    pub fs_undo_stack: Vec<EditorDocSnapshot>,
+    pub fs_redo_stack: Vec<EditorDocSnapshot>,
+    pub fs_read_sel_anchor: Option<usize>,
+    pub fs_read_sel_end: Option<usize>,
+    pub fs_read_dragging: bool,
     pub git_commit_input: Entity<TextInput>,
 
     // Run config editor state
@@ -193,6 +225,8 @@ pub struct CrateRunApp {
     pub config_selected_line: usize,
     pub config_line_input: Entity<TextInput>,
     pub config_validation: Option<ConfigValidatePayload>,
+    pub config_undo_stack: Vec<EditorDocSnapshot>,
+    pub config_redo_stack: Vec<EditorDocSnapshot>,
 
     // Secrets form (value input is masked and cleared immediately after secret.set)
     pub secret_name_input: Entity<TextInput>,
@@ -212,6 +246,8 @@ pub struct CrateRunApp {
     pub doctor_checks: Vec<DoctorCheck>,
     pub loading_doctor: bool,
     pub doctor_last_run: Option<String>,
+    pub external_editor: String,
+    pub external_editor_input: Entity<TextInput>,
     pub update_check_enabled: bool,
     pub update_result: Option<UpdateCheckPayload>,
     pub show_advanced_settings: bool,
@@ -263,10 +299,20 @@ impl CrateRunApp {
             cx.new(|cx| TextInput::new(tr(locale, "files.search_placeholder"), false, false, cx));
         let fs_new_entry_input =
             cx.new(|cx| TextInput::new(tr(locale, "files.new_file_placeholder"), false, true, cx));
-        let fs_line_input = cx.new(|cx| TextInput::new("", false, true, cx).with_inline(true));
+        let fs_line_input = cx.new(|cx| {
+            TextInput::new("", false, true, cx)
+                .with_inline(true)
+                .with_code_mode(true)
+                .with_delegate_undo(true)
+        });
         let git_commit_input = cx
             .new(|cx| TextInput::new(tr(locale, "files.git_commit_placeholder"), false, false, cx));
-        let config_line_input = cx.new(|cx| TextInput::new("", false, true, cx).with_inline(true));
+        let config_line_input = cx.new(|cx| {
+            TextInput::new("", false, true, cx)
+                .with_inline(true)
+                .with_code_mode(true)
+                .with_delegate_undo(true)
+        });
         let secret_name_input =
             cx.new(|cx| TextInput::new(tr(locale, "secrets.name_placeholder"), false, true, cx));
         let secret_value_input =
@@ -279,8 +325,12 @@ impl CrateRunApp {
             cx.new(|cx| TextInput::new(tr(locale, "snippets.lang_placeholder"), false, true, cx));
         let snippet_desc_input =
             cx.new(|cx| TextInput::new(tr(locale, "snippets.desc_placeholder"), false, false, cx));
-        let snippet_body_input =
-            cx.new(|cx| TextInput::new(tr(locale, "snippets.body_placeholder"), false, true, cx));
+        let snippet_body_input = cx.new(|cx| {
+            TextInput::new(tr(locale, "snippets.body_placeholder"), false, true, cx)
+                .with_code_mode(true)
+        });
+        let external_editor_input =
+            cx.new(|cx| TextInput::new(tr(locale, "settings.editor.placeholder"), false, true, cx));
         let import_url_input =
             cx.new(|cx| TextInput::new(tr(locale, "import.url_placeholder"), false, true, cx));
         let import_name_input =
@@ -323,26 +373,34 @@ impl CrateRunApp {
         .detach();
         cx.subscribe(&fs_line_input, |this, _, ev, cx| match ev {
             TextInputEvent::Changed(text) => {
-                if let Some(line) = this.fs_editor_lines.get_mut(this.fs_editor_selected_line) {
-                    *line = text.clone();
+                let idx = this.fs_editor_selected_line;
+                if this.fs_editor_lines.get(idx).is_some_and(|cur| cur != text) {
+                    this.push_fs_undo_snapshot(cx);
+                    if let Some(line) = this.fs_editor_lines.get_mut(idx) {
+                        *line = text.clone();
+                    }
                 }
                 cx.notify();
             }
             TextInputEvent::Submitted => {
                 let idx = this.fs_editor_selected_line;
                 if idx < this.fs_editor_lines.len() {
+                    this.push_fs_undo_snapshot(cx);
                     let cursor = this.fs_line_input.read(cx).cursor_byte_offset();
                     let cur = this.fs_editor_lines[idx].clone();
                     let split_at = cursor.min(cur.len());
                     let (left, right) = cur.split_at(split_at);
+                    let indent = leading_whitespace(left);
+                    let indent_len = indent.len();
                     let left_str = left.to_string();
-                    let right_str = right.to_string();
+                    let right_str = format!("{indent}{right}");
                     this.fs_editor_lines[idx] = left_str;
                     let next = idx + 1;
                     this.fs_editor_lines.insert(next, right_str.clone());
                     this.fs_editor_selected_line = next;
-                    this.fs_line_input
-                        .update(cx, |i, cx| i.set_value_with_cursor(right_str, 0, cx));
+                    this.fs_line_input.update(cx, |i, cx| {
+                        i.set_value_with_cursor_silent(right_str, indent_len, cx)
+                    });
                     cx.notify();
                 }
             }
@@ -359,41 +417,63 @@ impl CrateRunApp {
             TextInputEvent::BackspaceAtStart => {
                 let idx = this.fs_editor_selected_line;
                 if idx > 0 && idx < this.fs_editor_lines.len() {
+                    this.push_fs_undo_snapshot(cx);
                     let tail = this.fs_editor_lines.remove(idx);
                     let prev_idx = idx - 1;
                     let join_pos = this.fs_editor_lines[prev_idx].len();
                     this.fs_editor_lines[prev_idx].push_str(&tail);
                     let merged = this.fs_editor_lines[prev_idx].clone();
                     this.fs_editor_selected_line = prev_idx;
-                    this.fs_line_input
-                        .update(cx, |i, cx| i.set_value_with_cursor(merged, join_pos, cx));
+                    this.fs_line_input.update(cx, |i, cx| {
+                        i.set_value_with_cursor_silent(merged, join_pos, cx)
+                    });
                     cx.notify();
                 }
+            }
+            TextInputEvent::UndoRequested => {
+                this.undo_fs_editor(cx);
+            }
+            TextInputEvent::RedoRequested => {
+                this.redo_fs_editor(cx);
+            }
+            TextInputEvent::SaveRequested => {
+                this.save_active_file(cx);
+            }
+            TextInputEvent::PasteMultiline(raw) => {
+                this.paste_multiline_into_fs(raw, cx);
             }
         })
         .detach();
         cx.subscribe(&config_line_input, |this, _, ev, cx| match ev {
             TextInputEvent::Changed(text) => {
-                if let Some(line) = this.config_lines.get_mut(this.config_selected_line) {
-                    *line = text.clone();
+                let idx = this.config_selected_line;
+                if this.config_lines.get(idx).is_some_and(|cur| cur != text) {
+                    this.push_config_undo_snapshot(cx);
+                    if let Some(line) = this.config_lines.get_mut(idx) {
+                        *line = text.clone();
+                    }
                 }
                 cx.notify();
             }
             TextInputEvent::Submitted => {
                 let idx = this.config_selected_line;
                 if idx < this.config_lines.len() {
+                    this.push_config_undo_snapshot(cx);
                     let cursor = this.config_line_input.read(cx).cursor_byte_offset();
                     let cur = this.config_lines[idx].clone();
                     let split_at = cursor.min(cur.len());
                     let (left, right) = cur.split_at(split_at);
+                    let indent = leading_whitespace(left);
+                    let indent_len = indent.len();
                     let left_str = left.to_string();
-                    let right_str = right.to_string();
+                    let right_str = format!("{indent}{right}");
                     this.config_lines[idx] = left_str;
                     let next = idx + 1;
                     this.config_lines.insert(next, right_str.clone());
                     this.config_selected_line = next;
-                    this.config_line_input
-                        .update(cx, |i, cx| i.set_value_with_cursor(right_str, 0, cx));
+                    this.config_line_input.update(cx, |i, cx| {
+                        i.set_value_with_cursor_silent(right_str, indent_len, cx)
+                    });
                     cx.notify();
                 }
             }
@@ -410,16 +490,30 @@ impl CrateRunApp {
             TextInputEvent::BackspaceAtStart => {
                 let idx = this.config_selected_line;
                 if idx > 0 && idx < this.config_lines.len() {
+                    this.push_config_undo_snapshot(cx);
                     let tail = this.config_lines.remove(idx);
                     let prev_idx = idx - 1;
                     let join_pos = this.config_lines[prev_idx].len();
                     this.config_lines[prev_idx].push_str(&tail);
                     let merged = this.config_lines[prev_idx].clone();
                     this.config_selected_line = prev_idx;
-                    this.config_line_input
-                        .update(cx, |i, cx| i.set_value_with_cursor(merged, join_pos, cx));
+                    this.config_line_input.update(cx, |i, cx| {
+                        i.set_value_with_cursor_silent(merged, join_pos, cx)
+                    });
                     cx.notify();
                 }
+            }
+            TextInputEvent::UndoRequested => {
+                this.undo_config_editor(cx);
+            }
+            TextInputEvent::RedoRequested => {
+                this.redo_config_editor(cx);
+            }
+            TextInputEvent::SaveRequested => {
+                this.trigger_save_toml(cx);
+            }
+            TextInputEvent::PasteMultiline(raw) => {
+                this.paste_multiline_into_config(raw, cx);
             }
         })
         .detach();
@@ -520,10 +614,14 @@ impl CrateRunApp {
             log_guidance: Vec::new(),
             filtered_log_indices: Vec::new(),
             console_scroll: UniformListScrollHandle::new(),
+            log_selection_anchor: None,
+            log_selection_end: None,
+            log_dragging_selection: false,
             fs_current_dir: String::new(),
             fs_entries: Vec::new(),
             fs_search_input,
             fs_search_results: Vec::new(),
+            fs_show_new_entry: false,
             fs_new_entry_input,
             fs_selected_file: None,
             fs_editing: false,
@@ -531,11 +629,18 @@ impl CrateRunApp {
             fs_editor_selected_line: 0,
             fs_line_input,
             fs_confirm_exec_save: false,
+            fs_undo_stack: Vec::new(),
+            fs_redo_stack: Vec::new(),
+            fs_read_sel_anchor: None,
+            fs_read_sel_end: None,
+            fs_read_dragging: false,
             git_commit_input,
             config_lines: Vec::new(),
             config_selected_line: 0,
             config_line_input,
             config_validation: None,
+            config_undo_stack: Vec::new(),
+            config_redo_stack: Vec::new(),
             secret_name_input,
             secret_value_input,
             snippets: Vec::new(),
@@ -549,6 +654,8 @@ impl CrateRunApp {
             doctor_checks: Vec::new(),
             loading_doctor: false,
             doctor_last_run: None,
+            external_editor: String::new(),
+            external_editor_input,
             update_check_enabled: false,
             update_result: None,
             show_advanced_settings: false,
@@ -637,6 +744,9 @@ impl CrateRunApp {
         self.ai_api_key_input.update(cx, |i, cx| {
             i.set_placeholder(tr(loc, "settings.ai.api_key_placeholder"), cx)
         });
+        self.external_editor_input.update(cx, |i, cx| {
+            i.set_placeholder(tr(loc, "settings.editor.placeholder"), cx)
+        });
         self.palette_input.update(cx, |i, cx| {
             i.set_placeholder(tr(loc, "palette.placeholder"), cx)
         });
@@ -718,9 +828,10 @@ impl CrateRunApp {
                     let p2_plugins = get_setting("p2.plugins", loc);
                     let p2_ai = get_setting("p2.ai", loc);
                     let ai_cfg = get_ai_config(loc).ok();
+                    let ext_editor = get_setting("ui.external_editor", loc);
                     (
                         lang, theme, scale, motion, upd, onboarded, p2_deps, p2_plugins, p2_ai,
-                        ai_cfg,
+                        ai_cfg, ext_editor,
                     )
                 })
                 .await;
@@ -765,9 +876,15 @@ impl CrateRunApp {
                     let url = ai.base_url;
                     let model = ai.model;
                     app.ai_endpoint_input
-                        .update(cx, |i, cx| i.set_value(url, cx));
+                        .update(cx, |i, cx| i.set_value_silent(url, cx));
                     app.ai_model_input
-                        .update(cx, |i, cx| i.set_value(model, cx));
+                        .update(cx, |i, cx| i.set_value_silent(model, cx));
+                }
+                if let Some(raw) = fetched.10 {
+                    let ed = raw.trim().trim_matches('"').trim().to_string();
+                    app.external_editor = ed.clone();
+                    app.external_editor_input
+                        .update(cx, |i, cx| i.set_value_silent(ed, cx));
                 }
                 app.sync_appearance_global(cx);
                 app.sync_input_placeholders(cx);
@@ -821,6 +938,19 @@ impl CrateRunApp {
         let val = self.update_check_enabled;
         cx.notify();
         self.persist_setting("update_check_enabled", json!(val), cx);
+    }
+
+    pub fn set_external_editor(&mut self, value: String, cx: &mut Context<Self>) {
+        let clean = value.trim().to_string();
+        self.external_editor = clean.clone();
+        self.external_editor_input
+            .update(cx, |i, cx| i.set_value_silent(clean.clone(), cx));
+        self.persist_setting("ui.external_editor", json!(clean), cx);
+        self.push_toast(
+            tr(self.locale, "settings.editor.saved"),
+            ToastTone::Trusted,
+            cx,
+        );
     }
 
     pub fn persist_setting(
@@ -1010,6 +1140,9 @@ impl CrateRunApp {
             })
             .map(|(i, _)| i)
             .collect();
+        self.log_selection_anchor = None;
+        self.log_selection_end = None;
+        self.log_dragging_selection = false;
     }
 
     pub fn open_project(&mut self, project_id: String, tab: ProjectTab, cx: &mut Context<Self>) {
@@ -1021,8 +1154,19 @@ impl CrateRunApp {
         self.fs_selected_file = None;
         self.fs_editing = false;
         self.fs_confirm_exec_save = false;
+        self.fs_show_new_entry = false;
+        self.fs_undo_stack.clear();
+        self.fs_redo_stack.clear();
+        self.fs_read_sel_anchor = None;
+        self.fs_read_sel_end = None;
+        self.fs_read_dragging = false;
         self.fs_search_results.clear();
         self.config_validation = None;
+        self.config_undo_stack.clear();
+        self.config_redo_stack.clear();
+        self.log_selection_anchor = None;
+        self.log_selection_end = None;
+        self.log_dragging_selection = false;
         cx.notify();
 
         let loc = self.locale;
@@ -1045,9 +1189,11 @@ impl CrateRunApp {
                             ws.toml_source.lines().map(ToString::to_string).collect()
                         };
                         app.config_selected_line = 0;
+                        app.config_undo_stack.clear();
+                        app.config_redo_stack.clear();
                         let first_cfg = app.config_lines.first().cloned().unwrap_or_default();
                         app.config_line_input
-                            .update(cx, |i, cx| i.set_value(first_cfg, cx));
+                            .update(cx, |i, cx| i.set_value_silent(first_cfg, cx));
                         app.workspace = Some(ws);
                         app.rebuild_log_filter(cx);
                     }
@@ -1369,6 +1515,11 @@ impl CrateRunApp {
         let loc = self.locale;
         self.fs_editing = false;
         self.fs_confirm_exec_save = false;
+        self.fs_undo_stack.clear();
+        self.fs_redo_stack.clear();
+        self.fs_read_sel_anchor = None;
+        self.fs_read_sel_end = None;
+        self.fs_read_dragging = false;
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
@@ -1389,8 +1540,11 @@ impl CrateRunApp {
                         lines
                     };
                     app.fs_editor_selected_line = 0;
+                    app.fs_undo_stack.clear();
+                    app.fs_redo_stack.clear();
                     let first = app.fs_editor_lines[0].clone();
-                    app.fs_line_input.update(cx, |i, cx| i.set_value(first, cx));
+                    app.fs_line_input
+                        .update(cx, |i, cx| i.set_value_silent(first, cx));
                     app.fs_selected_file = Some(file);
                     cx.notify();
                 }
@@ -1404,7 +1558,8 @@ impl CrateRunApp {
         if ix < self.fs_editor_lines.len() {
             self.fs_editor_selected_line = ix;
             let val = self.fs_editor_lines[ix].clone();
-            self.fs_line_input.update(cx, |i, cx| i.set_value(val, cx));
+            self.fs_line_input
+                .update(cx, |i, cx| i.set_value_silent(val, cx));
             cx.notify();
         }
     }
@@ -1415,6 +1570,11 @@ impl CrateRunApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.fs_editing && self.fs_editor_selected_line == ix {
+            let fh = self.fs_line_input.focus_handle(cx);
+            window.focus(&fh);
+            return;
+        }
         self.select_fs_editor_line(ix, cx);
         if self.fs_editing {
             let fh = self.fs_line_input.focus_handle(cx);
@@ -1425,13 +1585,204 @@ impl CrateRunApp {
     pub fn enter_fs_edit_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.fs_editing = true;
         self.fs_confirm_exec_save = false;
+        self.fs_read_sel_anchor = None;
+        self.fs_read_sel_end = None;
+        self.fs_read_dragging = false;
         let idx = self
             .fs_editor_selected_line
             .min(self.fs_editor_lines.len().saturating_sub(1));
         self.select_fs_editor_line_focus(idx, window, cx);
     }
 
+    pub fn push_fs_undo_snapshot(&mut self, cx: &Context<Self>) {
+        let snap = EditorDocSnapshot {
+            lines: self.fs_editor_lines.clone(),
+            selected_line: self.fs_editor_selected_line,
+            cursor: self.fs_line_input.read(cx).cursor_byte_offset(),
+        };
+        if self.fs_undo_stack.len() >= MAX_DOC_UNDO {
+            self.fs_undo_stack.remove(0);
+        }
+        self.fs_undo_stack.push(snap);
+        self.fs_redo_stack.clear();
+    }
+
+    pub fn undo_fs_editor(&mut self, cx: &mut Context<Self>) {
+        let Some(prev) = self.fs_undo_stack.pop() else {
+            return;
+        };
+        let cur = EditorDocSnapshot {
+            lines: self.fs_editor_lines.clone(),
+            selected_line: self.fs_editor_selected_line,
+            cursor: self.fs_line_input.read(cx).cursor_byte_offset(),
+        };
+        self.fs_redo_stack.push(cur);
+        self.fs_editor_lines = if prev.lines.is_empty() {
+            vec![String::new()]
+        } else {
+            prev.lines
+        };
+        let idx = prev
+            .selected_line
+            .min(self.fs_editor_lines.len().saturating_sub(1));
+        self.fs_editor_selected_line = idx;
+        let line_val = self.fs_editor_lines[idx].clone();
+        self.fs_line_input.update(cx, |i, cx| {
+            i.set_value_with_cursor_silent(line_val, prev.cursor, cx)
+        });
+        cx.notify();
+    }
+
+    pub fn redo_fs_editor(&mut self, cx: &mut Context<Self>) {
+        let Some(next) = self.fs_redo_stack.pop() else {
+            return;
+        };
+        let cur = EditorDocSnapshot {
+            lines: self.fs_editor_lines.clone(),
+            selected_line: self.fs_editor_selected_line,
+            cursor: self.fs_line_input.read(cx).cursor_byte_offset(),
+        };
+        self.fs_undo_stack.push(cur);
+        self.fs_editor_lines = if next.lines.is_empty() {
+            vec![String::new()]
+        } else {
+            next.lines
+        };
+        let idx = next
+            .selected_line
+            .min(self.fs_editor_lines.len().saturating_sub(1));
+        self.fs_editor_selected_line = idx;
+        let line_val = self.fs_editor_lines[idx].clone();
+        self.fs_line_input.update(cx, |i, cx| {
+            i.set_value_with_cursor_silent(line_val, next.cursor, cx)
+        });
+        cx.notify();
+    }
+
+    pub fn paste_multiline_into_fs(&mut self, raw: &str, cx: &mut Context<Self>) {
+        let idx = self.fs_editor_selected_line;
+        if idx >= self.fs_editor_lines.len() {
+            return;
+        }
+        self.push_fs_undo_snapshot(cx);
+        let sel = self.fs_line_input.read(cx).selected_range();
+        let (new_idx, new_cursor) = apply_multiline_paste(&mut self.fs_editor_lines, idx, sel, raw);
+        self.fs_editor_selected_line = new_idx;
+        let line_val = self.fs_editor_lines[new_idx].clone();
+        self.fs_line_input.update(cx, |i, cx| {
+            i.set_value_with_cursor_silent(line_val, new_cursor, cx)
+        });
+        cx.notify();
+    }
+
+    pub fn push_config_undo_snapshot(&mut self, cx: &Context<Self>) {
+        let snap = EditorDocSnapshot {
+            lines: self.config_lines.clone(),
+            selected_line: self.config_selected_line,
+            cursor: self.config_line_input.read(cx).cursor_byte_offset(),
+        };
+        if self.config_undo_stack.len() >= MAX_DOC_UNDO {
+            self.config_undo_stack.remove(0);
+        }
+        self.config_undo_stack.push(snap);
+        self.config_redo_stack.clear();
+    }
+
+    pub fn undo_config_editor(&mut self, cx: &mut Context<Self>) {
+        let Some(prev) = self.config_undo_stack.pop() else {
+            return;
+        };
+        let cur = EditorDocSnapshot {
+            lines: self.config_lines.clone(),
+            selected_line: self.config_selected_line,
+            cursor: self.config_line_input.read(cx).cursor_byte_offset(),
+        };
+        self.config_redo_stack.push(cur);
+        self.config_lines = if prev.lines.is_empty() {
+            vec![String::new()]
+        } else {
+            prev.lines
+        };
+        let idx = prev
+            .selected_line
+            .min(self.config_lines.len().saturating_sub(1));
+        self.config_selected_line = idx;
+        let line_val = self.config_lines[idx].clone();
+        self.config_line_input.update(cx, |i, cx| {
+            i.set_value_with_cursor_silent(line_val, prev.cursor, cx)
+        });
+        cx.notify();
+    }
+
+    pub fn redo_config_editor(&mut self, cx: &mut Context<Self>) {
+        let Some(next) = self.config_redo_stack.pop() else {
+            return;
+        };
+        let cur = EditorDocSnapshot {
+            lines: self.config_lines.clone(),
+            selected_line: self.config_selected_line,
+            cursor: self.config_line_input.read(cx).cursor_byte_offset(),
+        };
+        self.config_undo_stack.push(cur);
+        self.config_lines = if next.lines.is_empty() {
+            vec![String::new()]
+        } else {
+            next.lines
+        };
+        let idx = next
+            .selected_line
+            .min(self.config_lines.len().saturating_sub(1));
+        self.config_selected_line = idx;
+        let line_val = self.config_lines[idx].clone();
+        self.config_line_input.update(cx, |i, cx| {
+            i.set_value_with_cursor_silent(line_val, next.cursor, cx)
+        });
+        cx.notify();
+    }
+
+    pub fn paste_multiline_into_config(&mut self, raw: &str, cx: &mut Context<Self>) {
+        let idx = self.config_selected_line;
+        if idx >= self.config_lines.len() {
+            return;
+        }
+        self.push_config_undo_snapshot(cx);
+        let sel = self.config_line_input.read(cx).selected_range();
+        let (new_idx, new_cursor) = apply_multiline_paste(&mut self.config_lines, idx, sel, raw);
+        self.config_selected_line = new_idx;
+        let line_val = self.config_lines[new_idx].clone();
+        self.config_line_input.update(cx, |i, cx| {
+            i.set_value_with_cursor_silent(line_val, new_cursor, cx)
+        });
+        cx.notify();
+    }
+
+    pub fn fs_read_selection_range(&self) -> Option<(usize, usize)> {
+        let (Some(a), Some(b)) = (self.fs_read_sel_anchor, self.fs_read_sel_end) else {
+            return None;
+        };
+        if self.fs_editor_lines.is_empty() {
+            return None;
+        }
+        let max_ix = self.fs_editor_lines.len() - 1;
+        Some((a.min(b).min(max_ix), a.max(b).min(max_ix)))
+    }
+
+    pub fn copy_fs_read_selection(&mut self, cx: &mut Context<Self>) {
+        let text = if let Some((start, end)) = self.fs_read_selection_range() {
+            self.fs_editor_lines[start..=end].join("\n")
+        } else {
+            self.fs_editor_lines.join("\n")
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.push_toast(
+            tr(self.locale, "files.copied_lines"),
+            ToastTone::Neutral,
+            cx,
+        );
+    }
+
     pub fn format_active_file(&mut self, cx: &mut Context<Self>) {
+        self.push_fs_undo_snapshot(cx);
         let lang = self
             .fs_selected_file
             .as_ref()
@@ -1455,7 +1806,7 @@ impl CrateRunApp {
             self.config_selected_line = ix;
             let val = self.config_lines[ix].clone();
             self.config_line_input
-                .update(cx, |i, cx| i.set_value(val, cx));
+                .update(cx, |i, cx| i.set_value_silent(val, cx));
             cx.notify();
         }
     }
@@ -1466,6 +1817,11 @@ impl CrateRunApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.config_selected_line == ix {
+            let fh = self.config_line_input.focus_handle(cx);
+            window.focus(&fh);
+            return;
+        }
         self.select_config_line(ix, cx);
         let fh = self.config_line_input.focus_handle(cx);
         window.focus(&fh);
@@ -1545,6 +1901,7 @@ impl CrateRunApp {
             let _ = this.update(cx, |app, cx| match res {
                 Ok(()) => {
                     app.fs_new_entry_input.update(cx, |i, cx| i.clear(cx));
+                    app.fs_show_new_entry = false;
                     let cur = app.fs_current_dir.clone();
                     app.navigate_fs_dir(cur, cx);
                     if kind == "file" {
@@ -1656,13 +2013,22 @@ impl CrateRunApp {
             .map(|f| f.path.clone())
             .unwrap_or_else(|| ".".to_string());
         let loc = self.locale;
+        let editor = (!self.external_editor.trim().is_empty())
+            .then(|| self.external_editor.trim().to_string());
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { open_in_external_editor(&pid, &path, loc) })
+                .spawn(async move { open_in_external_editor(&pid, &path, editor.as_deref(), loc) })
                 .await;
             let _ = this.update(cx, |app, cx| match res {
-                Ok(()) => app.push_toast(tr(loc, "project.open_editor"), ToastTone::Neutral, cx),
+                Ok(opened) => {
+                    let short = opened.rsplit(['/', '\\']).next().unwrap_or(&opened);
+                    app.push_toast(
+                        format!("{}: {short}", tr(loc, "project.open_editor")),
+                        ToastTone::Trusted,
+                        cx,
+                    );
+                }
                 Err(err) => app.push_error_toast(&err, cx),
             });
         })
@@ -1753,9 +2119,55 @@ impl CrateRunApp {
         .detach();
     }
 
+    pub fn log_selection_range(&self) -> Option<(usize, usize)> {
+        let (Some(a), Some(b)) = (self.log_selection_anchor, self.log_selection_end) else {
+            return None;
+        };
+        if self.filtered_log_indices.is_empty() {
+            return None;
+        }
+        let max_ix = self.filtered_log_indices.len() - 1;
+        Some((a.min(b).min(max_ix), a.max(b).min(max_ix)))
+    }
+
+    pub fn clear_log_selection(&mut self, cx: &mut Context<Self>) {
+        self.log_selection_anchor = None;
+        self.log_selection_end = None;
+        self.log_dragging_selection = false;
+        cx.notify();
+    }
+
+    pub fn copy_single_log_line(&mut self, filtered_ix: usize, cx: &mut Context<Self>) {
+        if let Some(&orig_ix) = self.filtered_log_indices.get(filtered_ix)
+            && let Some(l) = self.log_lines.get(orig_ix)
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(l.text.clone()));
+            self.push_toast(
+                tr(self.locale, "console.copied_lines"),
+                ToastTone::Neutral,
+                cx,
+            );
+        }
+    }
+
+    pub fn copy_text_with_toast(
+        &mut self,
+        text: String,
+        toast_key: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.push_toast(tr(self.locale, toast_key), ToastTone::Neutral, cx);
+    }
+
     pub fn copy_filtered_logs(&mut self, cx: &mut Context<Self>) {
-        let mut lines = Vec::with_capacity(self.filtered_log_indices.len());
-        for &ix in &self.filtered_log_indices {
+        let indices: &[usize] = if let Some((start, end)) = self.log_selection_range() {
+            &self.filtered_log_indices[start..=end]
+        } else {
+            &self.filtered_log_indices
+        };
+        let mut lines = Vec::with_capacity(indices.len());
+        for &ix in indices {
             if let Some(l) = self.log_lines.get(ix) {
                 if self.log_show_timestamps {
                     lines.push(format!("[{}] {}", l.ts, l.text));
@@ -2232,6 +2644,85 @@ impl CrateRunApp {
             self.modal = None;
             window.focus(&self.focus_handle);
             cx.notify();
+            return;
+        }
+        let mut changed = false;
+        if self.log_selection_anchor.is_some() {
+            self.log_selection_anchor = None;
+            self.log_selection_end = None;
+            self.log_dragging_selection = false;
+            changed = true;
+        }
+        if self.fs_read_sel_anchor.is_some() {
+            self.fs_read_sel_anchor = None;
+            self.fs_read_sel_end = None;
+            self.fs_read_dragging = false;
+            changed = true;
+        }
+        if self.fs_show_new_entry {
+            self.fs_show_new_entry = false;
+            changed = true;
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub fn on_copy_selection(&mut self, _: &CopySelection, _: &mut Window, cx: &mut Context<Self>) {
+        if self.modal.is_some() {
+            return;
+        }
+        match self.screen {
+            Screen::Project => match self.active_project_tab {
+                ProjectTab::Terminal => {
+                    if !self.filtered_log_indices.is_empty() {
+                        self.copy_filtered_logs(cx);
+                    }
+                }
+                ProjectTab::Files if !self.fs_editing && self.fs_selected_file.is_some() => {
+                    self.copy_fs_read_selection(cx);
+                }
+                _ => {}
+            },
+            Screen::Snippets => {
+                if let Some(body) = self.selected_snippet.as_ref().map(|d| d.body.clone()) {
+                    self.copy_text_with_toast(body, "snippets.copied", cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn on_save_active(&mut self, _: &SaveActive, _: &mut Window, cx: &mut Context<Self>) {
+        if self.modal.is_some() || self.screen != Screen::Project {
+            return;
+        }
+        match self.active_project_tab {
+            ProjectTab::Files if self.fs_editing => self.save_active_file(cx),
+            ProjectTab::Config => self.trigger_save_toml(cx),
+            _ => {}
+        }
+    }
+
+    pub fn on_editor_undo(&mut self, _: &EditorUndo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.modal.is_some() || self.screen != Screen::Project {
+            return;
+        }
+        match self.active_project_tab {
+            ProjectTab::Files if self.fs_editing => self.undo_fs_editor(cx),
+            ProjectTab::Config => self.undo_config_editor(cx),
+            _ => {}
+        }
+    }
+
+    pub fn on_editor_redo(&mut self, _: &EditorRedo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.modal.is_some() || self.screen != Screen::Project {
+            return;
+        }
+        match self.active_project_tab {
+            ProjectTab::Files if self.fs_editing => self.redo_fs_editor(cx),
+            ProjectTab::Config => self.redo_config_editor(cx),
+            _ => {}
         }
     }
 
@@ -2280,4 +2771,49 @@ impl CrateRunApp {
             DefaultMode::ReadOnly
         }
     }
+}
+
+fn leading_whitespace(line: &str) -> &str {
+    let end = line
+        .char_indices()
+        .find(|(_, c)| *c != ' ' && *c != '\t')
+        .map(|(i, _)| i)
+        .unwrap_or(line.len());
+    &line[..end]
+}
+
+fn apply_multiline_paste(
+    lines: &mut Vec<String>,
+    idx: usize,
+    sel: std::ops::Range<usize>,
+    raw: &str,
+) -> (usize, usize) {
+    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let parts: Vec<&str> = normalized.split('\n').collect();
+    if parts.is_empty() || idx >= lines.len() {
+        return (idx, sel.start);
+    }
+    let cur = lines[idx].clone();
+    let mut start = sel.start.min(cur.len());
+    while start > 0 && !cur.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut end = sel.end.min(cur.len());
+    while end > 0 && !cur.is_char_boundary(end) {
+        end -= 1;
+    }
+    let before = &cur[..start];
+    let after = &cur[end..];
+    if parts.len() == 1 {
+        lines[idx] = format!("{before}{}{after}", parts[0]);
+        return (idx, start + parts[0].len());
+    }
+    lines[idx] = format!("{before}{}", parts[0]);
+    let last_part = parts[parts.len() - 1];
+    for (offset, mid) in parts[1..parts.len() - 1].iter().enumerate() {
+        lines.insert(idx + 1 + offset, (*mid).to_string());
+    }
+    let final_idx = idx + parts.len() - 1;
+    lines.insert(final_idx, format!("{last_part}{after}"));
+    (final_idx, last_part.len())
 }

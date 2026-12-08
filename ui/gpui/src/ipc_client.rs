@@ -357,9 +357,13 @@ pub fn read_run_logs(
     limit: usize,
     locale: Locale,
 ) -> Result<LogsReadPayload, IpcCallError> {
+    let locale_str = match locale {
+        Locale::Id => "id",
+        Locale::En => "en",
+    };
     let v = call_daemon_blocking(
         "logs.read",
-        json!({ "run_id": run_id, "from_seq": from_seq, "limit": limit }),
+        json!({ "run_id": run_id, "from_seq": from_seq, "limit": limit, "locale": locale_str }),
         locale,
     )?;
     serde_json::from_value(v).map_err(|e| IpcCallError {
@@ -602,14 +606,18 @@ pub fn git_pull(project_id: &str, locale: Locale) -> Result<(String, bool), IpcC
 pub fn open_in_external_editor(
     project_id: &str,
     path: &str,
+    editor: Option<&str>,
     locale: Locale,
-) -> Result<(), IpcCallError> {
-    call_daemon_blocking(
-        "os.openInEditor",
-        json!({ "project_id": project_id, "path": path }),
-        locale,
-    )?;
-    Ok(())
+) -> Result<String, IpcCallError> {
+    let mut params = json!({ "project_id": project_id, "path": path });
+    if let Some(ed) = editor.map(str::trim).filter(|s| !s.is_empty()) {
+        params["editor"] = json!(ed);
+    }
+    let v = call_daemon_blocking("os.openInEditor", params, locale)?;
+    Ok(v.get("editor")
+        .and_then(Value::as_str)
+        .unwrap_or("editor")
+        .to_string())
 }
 
 pub fn set_secret(

@@ -15,19 +15,33 @@ actions!(
     [
         Backspace,
         Delete,
+        DeleteWordBackward,
+        DeleteWordForward,
         Left,
         Right,
+        WordLeft,
+        WordRight,
         MoveUp,
         MoveDown,
         SelectLeft,
         SelectRight,
+        SelectWordLeft,
+        SelectWordRight,
+        SelectHome,
+        SelectEnd,
         SelectAll,
+        SelectWord,
         Home,
         End,
         Paste,
         Cut,
         Copy,
         Submit,
+        Undo,
+        Redo,
+        Indent,
+        Outdent,
+        SaveShortcut,
     ]
 );
 
@@ -40,28 +54,58 @@ pub struct UiAppearance {
 impl Global for UiAppearance {}
 
 pub fn bind_input_keys(cx: &mut App) {
-    let ctx = Some("CrateRunTextInput");
-    cx.bind_keys([
-        KeyBinding::new("backspace", Backspace, ctx),
-        KeyBinding::new("delete", Delete, ctx),
-        KeyBinding::new("left", Left, ctx),
-        KeyBinding::new("right", Right, ctx),
-        KeyBinding::new("up", MoveUp, ctx),
-        KeyBinding::new("down", MoveDown, ctx),
-        KeyBinding::new("shift-left", SelectLeft, ctx),
-        KeyBinding::new("shift-right", SelectRight, ctx),
-        KeyBinding::new("ctrl-a", SelectAll, ctx),
-        KeyBinding::new("cmd-a", SelectAll, ctx),
-        KeyBinding::new("ctrl-v", Paste, ctx),
-        KeyBinding::new("cmd-v", Paste, ctx),
-        KeyBinding::new("ctrl-c", Copy, ctx),
-        KeyBinding::new("cmd-c", Copy, ctx),
-        KeyBinding::new("ctrl-x", Cut, ctx),
-        KeyBinding::new("cmd-x", Cut, ctx),
-        KeyBinding::new("home", Home, ctx),
-        KeyBinding::new("end", End, ctx),
-        KeyBinding::new("enter", Submit, ctx),
-    ]);
+    let mut bindings = Vec::new();
+    for ctx in [Some("CrateRunTextInput"), Some("CrateRunCodeInput")] {
+        bindings.extend([
+            KeyBinding::new("backspace", Backspace, ctx),
+            KeyBinding::new("delete", Delete, ctx),
+            KeyBinding::new("ctrl-backspace", DeleteWordBackward, ctx),
+            KeyBinding::new("alt-backspace", DeleteWordBackward, ctx),
+            KeyBinding::new("ctrl-delete", DeleteWordForward, ctx),
+            KeyBinding::new("alt-delete", DeleteWordForward, ctx),
+            KeyBinding::new("left", Left, ctx),
+            KeyBinding::new("right", Right, ctx),
+            KeyBinding::new("ctrl-left", WordLeft, ctx),
+            KeyBinding::new("alt-left", WordLeft, ctx),
+            KeyBinding::new("ctrl-right", WordRight, ctx),
+            KeyBinding::new("alt-right", WordRight, ctx),
+            KeyBinding::new("up", MoveUp, ctx),
+            KeyBinding::new("down", MoveDown, ctx),
+            KeyBinding::new("shift-left", SelectLeft, ctx),
+            KeyBinding::new("shift-right", SelectRight, ctx),
+            KeyBinding::new("ctrl-shift-left", SelectWordLeft, ctx),
+            KeyBinding::new("alt-shift-left", SelectWordLeft, ctx),
+            KeyBinding::new("ctrl-shift-right", SelectWordRight, ctx),
+            KeyBinding::new("alt-shift-right", SelectWordRight, ctx),
+            KeyBinding::new("shift-home", SelectHome, ctx),
+            KeyBinding::new("shift-end", SelectEnd, ctx),
+            KeyBinding::new("ctrl-a", SelectAll, ctx),
+            KeyBinding::new("cmd-a", SelectAll, ctx),
+            KeyBinding::new("ctrl-d", SelectWord, ctx),
+            KeyBinding::new("cmd-d", SelectWord, ctx),
+            KeyBinding::new("ctrl-v", Paste, ctx),
+            KeyBinding::new("cmd-v", Paste, ctx),
+            KeyBinding::new("ctrl-c", Copy, ctx),
+            KeyBinding::new("cmd-c", Copy, ctx),
+            KeyBinding::new("ctrl-x", Cut, ctx),
+            KeyBinding::new("cmd-x", Cut, ctx),
+            KeyBinding::new("ctrl-z", Undo, ctx),
+            KeyBinding::new("cmd-z", Undo, ctx),
+            KeyBinding::new("ctrl-y", Redo, ctx),
+            KeyBinding::new("cmd-y", Redo, ctx),
+            KeyBinding::new("ctrl-shift-z", Redo, ctx),
+            KeyBinding::new("cmd-shift-z", Redo, ctx),
+            KeyBinding::new("ctrl-s", SaveShortcut, ctx),
+            KeyBinding::new("cmd-s", SaveShortcut, ctx),
+            KeyBinding::new("home", Home, ctx),
+            KeyBinding::new("end", End, ctx),
+            KeyBinding::new("enter", Submit, ctx),
+        ]);
+    }
+    let code_ctx = Some("CrateRunCodeInput");
+    bindings.push(KeyBinding::new("tab", Indent, code_ctx));
+    bindings.push(KeyBinding::new("shift-tab", Outdent, code_ctx));
+    cx.bind_keys(bindings);
 }
 
 #[derive(Debug, Clone)]
@@ -71,7 +115,28 @@ pub enum TextInputEvent {
     MoveUp,
     MoveDown,
     BackspaceAtStart,
+    UndoRequested,
+    RedoRequested,
+    SaveRequested,
+    PasteMultiline(String),
 }
+
+#[derive(Debug, Clone)]
+struct InputSnapshot {
+    content: String,
+    selected_range: Range<usize>,
+    selection_reversed: bool,
+}
+
+#[derive(Debug, Clone)]
+enum SelectionMode {
+    Char,
+    Word { anchor: Range<usize> },
+    Line,
+}
+
+const INDENT_SPACES: &str = "    ";
+const MAX_UNDO_HISTORY: usize = 200;
 
 pub struct TextInput {
     focus_handle: FocusHandle,
@@ -80,12 +145,17 @@ pub struct TextInput {
     masked: bool,
     monospace: bool,
     inline: bool,
+    code_mode: bool,
+    delegate_undo: bool,
     selected_range: Range<usize>,
     selection_reversed: bool,
+    selection_mode: SelectionMode,
     marked_range: Option<Range<usize>>,
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    undo_stack: Vec<InputSnapshot>,
+    redo_stack: Vec<InputSnapshot>,
 }
 
 impl EventEmitter<TextInputEvent> for TextInput {}
@@ -104,17 +174,34 @@ impl TextInput {
             masked,
             monospace,
             inline: false,
+            code_mode: false,
+            delegate_undo: false,
             selected_range: 0..0,
             selection_reversed: false,
+            selection_mode: SelectionMode::Char,
             marked_range: None,
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
         }
     }
 
     pub fn with_inline(mut self, inline: bool) -> Self {
         self.inline = inline;
+        self
+    }
+
+    /// Enables VS Code-style Tab (4-space indent) and Shift+Tab (outdent) inside this input.
+    pub fn with_code_mode(mut self, code_mode: bool) -> Self {
+        self.code_mode = code_mode;
+        self
+    }
+
+    /// Delegates Ctrl+Z / Ctrl+Y events to a parent multi-line document editor.
+    pub fn with_delegate_undo(mut self, delegate_undo: bool) -> Self {
+        self.delegate_undo = delegate_undo;
         self
     }
 
@@ -126,7 +213,12 @@ impl TextInput {
         self.cursor_offset()
     }
 
-    pub fn set_value_with_cursor(
+    pub fn selected_range(&self) -> Range<usize> {
+        self.selected_range.clone()
+    }
+
+    /// Updates value and cursor without emitting Changed so document undo/redo stays clean.
+    pub fn set_value_with_cursor_silent(
         &mut self,
         value: impl Into<String>,
         cursor: usize,
@@ -137,8 +229,14 @@ impl TextInput {
         self.selected_range = pos..pos;
         self.selection_reversed = false;
         self.marked_range = None;
-        cx.emit(TextInputEvent::Changed(self.content.clone()));
+        self.is_selecting = false;
         cx.notify();
+    }
+
+    pub fn set_value_silent(&mut self, value: impl Into<String>, cx: &mut Context<Self>) {
+        let s = value.into();
+        let end = s.len();
+        self.set_value_with_cursor_silent(s, end, cx);
     }
 
     pub fn set_placeholder(
@@ -150,22 +248,14 @@ impl TextInput {
         cx.notify();
     }
 
-    pub fn set_value(&mut self, value: impl Into<String>, cx: &mut Context<Self>) {
-        self.content = value.into();
-        let end = self.content.len();
-        self.selected_range = end..end;
-        self.selection_reversed = false;
-        self.marked_range = None;
-        cx.emit(TextInputEvent::Changed(self.content.clone()));
-        cx.notify();
-    }
-
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.content.clear();
         self.selected_range = 0..0;
         self.selection_reversed = false;
         self.marked_range = None;
         self.last_layout = None;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
         cx.emit(TextInputEvent::Changed(String::new()));
         cx.notify();
     }
@@ -176,6 +266,44 @@ impl TextInput {
         } else {
             self.content.clone()
         }
+    }
+
+    fn snapshot(&self) -> InputSnapshot {
+        InputSnapshot {
+            content: self.content.clone(),
+            selected_range: self.selected_range.clone(),
+            selection_reversed: self.selection_reversed,
+        }
+    }
+
+    fn push_undo_snapshot(&mut self) {
+        if self.delegate_undo {
+            return;
+        }
+        let snap = self.snapshot();
+        if self
+            .undo_stack
+            .last()
+            .is_some_and(|prev| prev.content == snap.content)
+        {
+            return;
+        }
+        if self.undo_stack.len() >= MAX_UNDO_HISTORY {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(snap);
+        self.redo_stack.clear();
+    }
+
+    fn restore_snapshot(&mut self, snap: InputSnapshot, cx: &mut Context<Self>) {
+        self.content = snap.content;
+        let start = self.clamp_boundary(snap.selected_range.start);
+        let end = self.clamp_boundary(snap.selected_range.end);
+        self.selected_range = start.min(end)..start.max(end);
+        self.selection_reversed = snap.selection_reversed;
+        self.marked_range = None;
+        cx.emit(TextInputEvent::Changed(self.content.clone()));
+        cx.notify();
     }
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
@@ -194,6 +322,16 @@ impl TextInput {
         }
     }
 
+    fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) {
+        let target = self.prev_word_boundary(self.cursor_offset());
+        self.move_to(target, cx);
+    }
+
+    fn word_right(&mut self, _: &WordRight, _: &mut Window, cx: &mut Context<Self>) {
+        let target = self.next_word_boundary(self.cursor_offset());
+        self.move_to(target, cx);
+    }
+
     fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
         self.select_to(self.prev_char_boundary(self.cursor_offset()), cx);
     }
@@ -202,8 +340,36 @@ impl TextInput {
         self.select_to(self.next_char_boundary(self.cursor_offset()), cx);
     }
 
+    fn select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {
+        let target = self.prev_word_boundary(self.cursor_offset());
+        self.select_to(target, cx);
+    }
+
+    fn select_word_right(&mut self, _: &SelectWordRight, _: &mut Window, cx: &mut Context<Self>) {
+        let target = self.next_word_boundary(self.cursor_offset());
+        self.select_to(target, cx);
+    }
+
+    fn select_home(&mut self, _: &SelectHome, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(0, cx);
+    }
+
+    fn select_end(&mut self, _: &SelectEnd, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.content.len(), cx);
+    }
+
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.selected_range = 0..self.content.len();
+        self.selection_reversed = false;
+        cx.notify();
+    }
+
+    fn select_word(&mut self, _: &SelectWord, _: &mut Window, cx: &mut Context<Self>) {
+        if self.content.is_empty() {
+            return;
+        }
+        let range = self.word_range_at(self.cursor_offset());
+        self.selected_range = range;
         self.selection_reversed = false;
         cx.notify();
     }
@@ -242,8 +408,95 @@ impl TextInput {
         self.replace_text_in_range(None, "", window, cx);
     }
 
+    fn delete_word_backward(
+        &mut self,
+        _: &DeleteWordBackward,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selected_range.is_empty() {
+            let target = self.prev_word_boundary(self.cursor_offset());
+            if target == self.cursor_offset() && target == 0 {
+                cx.emit(TextInputEvent::BackspaceAtStart);
+                return;
+            }
+            self.select_to(target, cx);
+        }
+        self.replace_text_in_range(None, "", window, cx);
+    }
+
+    fn delete_word_forward(
+        &mut self,
+        _: &DeleteWordForward,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selected_range.is_empty() {
+            let target = self.next_word_boundary(self.cursor_offset());
+            self.select_to(target, cx);
+        }
+        self.replace_text_in_range(None, "", window, cx);
+    }
+
+    fn indent(&mut self, _: &Indent, window: &mut Window, cx: &mut Context<Self>) {
+        self.replace_text_in_range(None, INDENT_SPACES, window, cx);
+    }
+
+    fn outdent(&mut self, _: &Outdent, _: &mut Window, cx: &mut Context<Self>) {
+        let remove = if self.content.starts_with('\t') {
+            1
+        } else {
+            self.content
+                .bytes()
+                .take(INDENT_SPACES.len())
+                .take_while(|b| *b == b' ')
+                .count()
+        };
+        if remove == 0 {
+            return;
+        }
+        self.push_undo_snapshot();
+        self.content.drain(..remove);
+        let new_start = self.clamp_boundary(self.selected_range.start.saturating_sub(remove));
+        let new_end = self.clamp_boundary(self.selected_range.end.saturating_sub(remove));
+        self.selected_range = new_start..new_end;
+        self.marked_range = None;
+        cx.emit(TextInputEvent::Changed(self.content.clone()));
+        cx.notify();
+    }
+
+    fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.delegate_undo {
+            cx.emit(TextInputEvent::UndoRequested);
+            return;
+        }
+        if let Some(prev) = self.undo_stack.pop() {
+            self.redo_stack.push(self.snapshot());
+            self.restore_snapshot(prev, cx);
+        }
+    }
+
+    fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.delegate_undo {
+            cx.emit(TextInputEvent::RedoRequested);
+            return;
+        }
+        if let Some(next) = self.redo_stack.pop() {
+            self.undo_stack.push(self.snapshot());
+            self.restore_snapshot(next, cx);
+        }
+    }
+
+    fn save_shortcut(&mut self, _: &SaveShortcut, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(TextInputEvent::SaveRequested);
+    }
+
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            if self.inline && (text.contains('\n') || text.contains('\r')) {
+                cx.emit(TextInputEvent::PasteMultiline(text));
+                return;
+            }
             let cleaned = text.replace(['\r', '\n'], " ");
             self.replace_text_in_range(None, &cleaned, window, cx);
         }
@@ -277,22 +530,61 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle);
+        cx.stop_propagation();
         self.is_selecting = true;
         let idx = self.index_for_mouse_position(event.position);
-        if event.modifiers.shift {
+        if event.click_count >= 3 {
+            self.selection_mode = SelectionMode::Line;
+            self.selected_range = 0..self.content.len();
+            self.selection_reversed = false;
+            cx.notify();
+        } else if event.click_count == 2 {
+            let range = self.word_range_at(idx);
+            self.selection_mode = SelectionMode::Word {
+                anchor: range.clone(),
+            };
+            self.selected_range = range;
+            self.selection_reversed = false;
+            cx.notify();
+        } else if event.modifiers.shift {
+            self.selection_mode = SelectionMode::Char;
             self.select_to(idx, cx);
         } else {
+            self.selection_mode = SelectionMode::Char;
             self.move_to(idx, cx);
         }
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.is_selecting = false;
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.is_selecting {
+            self.is_selecting = false;
+            cx.stop_propagation();
+        }
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.is_selecting {
-            self.select_to(self.index_for_mouse_position(event.position), cx);
+        if !self.is_selecting {
+            return;
+        }
+        let idx = self.index_for_mouse_position(event.position);
+        match self.selection_mode.clone() {
+            SelectionMode::Char => self.select_to(idx, cx),
+            SelectionMode::Word { anchor } => {
+                let current = self.word_range_at(idx);
+                if current.start < anchor.start {
+                    self.selected_range = current.start..anchor.end;
+                    self.selection_reversed = true;
+                } else {
+                    self.selected_range = anchor.start..current.end.max(anchor.end);
+                    self.selection_reversed = false;
+                }
+                cx.notify();
+            }
+            SelectionMode::Line => {
+                self.selected_range = 0..self.content.len();
+                self.selection_reversed = false;
+                cx.notify();
+            }
         }
     }
 
@@ -353,6 +645,121 @@ impl TextInput {
             .map(char::len_utf8)
             .unwrap_or(0);
         (o + ch_len).min(self.content.len())
+    }
+
+    fn word_range_at(&self, offset: usize) -> Range<usize> {
+        if self.content.is_empty() {
+            return 0..0;
+        }
+        let mut o = self.clamp_boundary(offset);
+        if o >= self.content.len() {
+            o = self.prev_char_boundary(self.content.len());
+        }
+        let Some(ch) = self.content[o..].chars().next() else {
+            return o..o;
+        };
+        let cls = char_word_class(ch);
+        let mut start = o;
+        while start > 0 {
+            let prev = self.prev_char_boundary(start);
+            if self.content[prev..]
+                .chars()
+                .next()
+                .is_some_and(|c| char_word_class(c) == cls)
+            {
+                start = prev;
+            } else {
+                break;
+            }
+        }
+        let mut end = self.next_char_boundary(o);
+        while end < self.content.len() {
+            if self.content[end..]
+                .chars()
+                .next()
+                .is_some_and(|c| char_word_class(c) == cls)
+            {
+                end = self.next_char_boundary(end);
+            } else {
+                break;
+            }
+        }
+        start..end
+    }
+
+    fn prev_word_boundary(&self, offset: usize) -> usize {
+        let mut o = self.clamp_boundary(offset);
+        while o > 0 {
+            let prev = self.prev_char_boundary(o);
+            if self.content[prev..]
+                .chars()
+                .next()
+                .is_some_and(char::is_whitespace)
+            {
+                o = prev;
+            } else {
+                break;
+            }
+        }
+        if o == 0 {
+            return 0;
+        }
+        let prev = self.prev_char_boundary(o);
+        let target_cls = self.content[prev..]
+            .chars()
+            .next()
+            .map(char_word_class)
+            .unwrap_or(0);
+        o = prev;
+        while o > 0 {
+            let p = self.prev_char_boundary(o);
+            if self.content[p..]
+                .chars()
+                .next()
+                .is_some_and(|c| char_word_class(c) == target_cls)
+            {
+                o = p;
+            } else {
+                break;
+            }
+        }
+        o
+    }
+
+    fn next_word_boundary(&self, offset: usize) -> usize {
+        let mut o = self.clamp_boundary(offset);
+        let len = self.content.len();
+        if o >= len {
+            return len;
+        }
+        let first_cls = self.content[o..]
+            .chars()
+            .next()
+            .map(char_word_class)
+            .unwrap_or(0);
+        while o < len {
+            if self.content[o..]
+                .chars()
+                .next()
+                .is_some_and(|c| char_word_class(c) == first_cls)
+            {
+                o = self.next_char_boundary(o);
+            } else {
+                break;
+            }
+        }
+        while o < len {
+            if self.content[o..]
+                .chars()
+                .next()
+                .is_some_and(char::is_whitespace)
+            {
+                o = self.next_char_boundary(o);
+            } else {
+                break;
+            }
+        }
+        o
     }
 
     fn display_offset(&self, byte_offset: usize) -> usize {
@@ -426,6 +833,16 @@ impl TextInput {
     }
 }
 
+fn char_word_class(c: char) -> u8 {
+    if c.is_whitespace() {
+        0
+    } else if c.is_alphanumeric() || c == '_' {
+        1
+    } else {
+        2
+    }
+}
+
 impl EntityInputHandler for TextInput {
     fn text_for_range(
         &mut self,
@@ -470,6 +887,7 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.push_undo_snapshot();
         let range = range_utf16
             .as_ref()
             .map(|r| self.range_from_utf16(r))
@@ -498,6 +916,7 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.push_undo_snapshot();
         let range = range_utf16
             .as_ref()
             .map(|r| self.range_from_utf16(r))
@@ -735,10 +1154,10 @@ impl Element for TextInputElement {
         }
         if let Some(line) = prepaint.line.take() {
             let _ = line.paint(bounds.origin, window.line_height(), window, cx);
-            if focus_handle.is_focused(window) {
-                if let Some(cursor) = prepaint.cursor.take() {
-                    window.paint_quad(cursor);
-                }
+            if focus_handle.is_focused(window)
+                && let Some(cursor) = prepaint.cursor.take()
+            {
+                window.paint_quad(cursor);
             }
             self.input.update(cx, |inp, _| {
                 inp.last_layout = Some(line);
@@ -806,27 +1225,47 @@ impl Render for TextInput {
                 })
         };
 
+        let key_ctx = if self.code_mode {
+            "CrateRunCodeInput"
+        } else {
+            "CrateRunTextInput"
+        };
+
         el = el
             .text_color(pal.text_primary)
             .text_size(px(font_px))
             .line_height(px(lh))
-            .key_context("CrateRunTextInput")
+            .key_context(key_ctx)
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
+            .on_action(cx.listener(Self::delete_word_backward))
+            .on_action(cx.listener(Self::delete_word_forward))
             .on_action(cx.listener(Self::left))
             .on_action(cx.listener(Self::right))
+            .on_action(cx.listener(Self::word_left))
+            .on_action(cx.listener(Self::word_right))
             .on_action(cx.listener(Self::move_up))
             .on_action(cx.listener(Self::move_down))
             .on_action(cx.listener(Self::select_left))
             .on_action(cx.listener(Self::select_right))
+            .on_action(cx.listener(Self::select_word_left))
+            .on_action(cx.listener(Self::select_word_right))
+            .on_action(cx.listener(Self::select_home))
+            .on_action(cx.listener(Self::select_end))
             .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::select_word))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(Self::indent))
+            .on_action(cx.listener(Self::outdent))
+            .on_action(cx.listener(Self::save_shortcut))
             .on_action(cx.listener(Self::submit))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))

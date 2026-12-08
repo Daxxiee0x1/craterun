@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use craterun_core::{
-    new_id, now_utc, CrateRunError, RequestedVia, Snippet, SourceKind, TrustLevel,
+    new_id, now_utc, CrateRunError, Locale, RequestedVia, Snippet, SourceKind, TrustLevel,
 };
 use craterun_detect::{
-    apply_project_preflight, detect_project, diagnose_stderr, normalize_repo_input,
+    apply_project_preflight, detect_project, diagnose_stderr_for_locale, normalize_repo_input,
     parse_and_validate_craterun_toml, plan_preflight_steps, NormalizedRepo, PreflightStep,
 };
 use craterun_doctor::run_doctor;
@@ -221,7 +221,23 @@ impl DaemonState {
                     .map(|l| l.text.as_str())
                     .collect::<Vec<_>>()
                     .join("\n");
-                let guidance = diagnose_stderr(&stderr_joined);
+                let locale_str = params
+                    .get("locale")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string)
+                    .or_else(|| {
+                        self.lock_store()
+                            .ok()?
+                            .get_setting("ui.locale")
+                            .ok()
+                            .flatten()
+                    });
+                let locale = if locale_str.as_deref().is_some_and(|s| s.contains("en")) {
+                    Locale::En
+                } else {
+                    Locale::Id
+                };
+                let guidance = diagnose_stderr_for_locale(&stderr_joined, locale);
                 Ok(json!({ "lines": lines, "next_seq": next_seq, "guidance": guidance }))
             }
             "fs.tree" => {
@@ -509,13 +525,26 @@ impl DaemonState {
             "os.openInEditor" => {
                 let pid = req_str(&params, "project_id")?;
                 let path = req_str(&params, "path")?;
-                let editor = params
+                let explicit_editor = params
                     .get("editor")
                     .and_then(Value::as_str)
-                    .unwrap_or("code");
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                let saved_editor = if explicit_editor.is_none() {
+                    self.lock_store()?
+                        .get_setting("ui.external_editor")?
+                        .map(|raw| raw.trim().trim_matches('"').trim().to_string())
+                        .filter(|s| !s.is_empty())
+                } else {
+                    None
+                };
+                let editor = explicit_editor
+                    .or(saved_editor)
+                    .unwrap_or_else(|| "auto".into());
                 let root = self.project_root(pid)?;
-                craterun_os::open_in_editor(editor, &root, path)?;
-                Ok(json!({ "ok": true }))
+                let opened = craterun_os::open_in_editor(&editor, &root, path)?;
+                Ok(json!({ "ok": true, "editor": opened }))
             }
             "update.check" => {
                 let store = self.lock_store()?;
@@ -1483,6 +1512,46 @@ mod tests {
             assert!(py_dir.join(".venv").is_dir());
         }
 
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn open_in_editor_uses_saved_setting_and_rejects_shell() {
+        let base = std::env::temp_dir().join(format!("cr-ed-rpc-{}", new_id()));
+        let proj_dir = base.join("sample");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        std::fs::write(proj_dir.join("index.js"), "console.log('hi');\n").unwrap();
+
+        let paths = AppPaths::from_root(base.join("data"), true);
+        let state = DaemonState::initialize(paths).unwrap();
+        let imp = state
+            .dispatch(
+                ClientKind::Ui,
+                "project.import",
+                json!({ "source": { "path": proj_dir.to_string_lossy() } }),
+            )
+            .await
+            .unwrap();
+        let pid = imp["project_id"].as_str().unwrap().to_string();
+
+        state
+            .dispatch(
+                ClientKind::Ui,
+                "settings.set",
+                json!({ "key": "ui.external_editor", "value": "cmd.exe" }),
+            )
+            .await
+            .unwrap();
+
+        let err = state
+            .dispatch(
+                ClientKind::Ui,
+                "os.openInEditor",
+                json!({ "project_id": pid, "path": "index.js" }),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CrateRunError::Validation(_)));
         let _ = std::fs::remove_dir_all(&base);
     }
 }

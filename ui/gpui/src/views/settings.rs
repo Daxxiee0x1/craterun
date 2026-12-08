@@ -229,6 +229,8 @@ pub fn render_settings(
                 div()
                     .px_5()
                     .py_4()
+                    .border_b_1()
+                    .border_color(pal.divider)
                     .flex()
                     .items_center()
                     .justify_between()
@@ -265,7 +267,122 @@ pub fn render_settings(
                             this.toggle_reduced_motion(cx);
                         }),
                     ))),
-            ),
+            )
+            .child({
+                let cur_ed = app.external_editor.trim().to_ascii_lowercase();
+                let is_auto = cur_ed.is_empty() || cur_ed == "auto";
+                div()
+                    .px_5()
+                    .py_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .justify_between()
+                            .gap_4()
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_size(px(ty.body))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_primary)
+                                            .child(tr(loc, "settings.editor.title")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(ty.meta))
+                                            .text_color(pal.text_secondary)
+                                            .child(tr(loc, "settings.editor.desc")),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .gap_2()
+                                    .flex_wrap()
+                                    .child(secondary_button(
+                                        "set-ed-auto",
+                                        tr(loc, "settings.editor.auto"),
+                                        is_auto,
+                                        true,
+                                        pal,
+                                        ty,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.set_external_editor(String::new(), cx);
+                                        }),
+                                    ))
+                                    .child(secondary_button(
+                                        "set-ed-code",
+                                        "VS Code",
+                                        cur_ed == "code",
+                                        true,
+                                        pal,
+                                        ty,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.set_external_editor("code".to_string(), cx);
+                                        }),
+                                    ))
+                                    .child(secondary_button(
+                                        "set-ed-cursor",
+                                        "Cursor",
+                                        cur_ed == "cursor",
+                                        true,
+                                        pal,
+                                        ty,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.set_external_editor("cursor".to_string(), cx);
+                                        }),
+                                    ))
+                                    .child(secondary_button(
+                                        "set-ed-zed",
+                                        "Zed",
+                                        cur_ed == "zed",
+                                        true,
+                                        pal,
+                                        ty,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.set_external_editor("zed".to_string(), cx);
+                                        }),
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(app.external_editor_input.clone()),
+                            )
+                            .child(secondary_button(
+                                "set-ed-save",
+                                tr(loc, "settings.editor.save_btn"),
+                                false,
+                                true,
+                                pal,
+                                ty,
+                                cx.listener(|this, _, _, cx| {
+                                    let v = this.external_editor_input.read(cx).value().to_string();
+                                    this.set_external_editor(v, cx);
+                                }),
+                            )),
+                    )
+            }),
     );
 
     // Section 2: System Diagnostics

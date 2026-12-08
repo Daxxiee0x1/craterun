@@ -405,25 +405,7 @@ pub fn prepare_editor_argv(
     if editor_bin.trim().is_empty() || editor_bin.starts_with('-') {
         return Err(CrateRunError::Validation("nama editor tidak valid".into()));
     }
-    let bin_name = editor_bin
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(editor_bin)
-        .to_ascii_lowercase();
-    if matches!(
-        bin_name.as_str(),
-        "sh" | "bash"
-            | "zsh"
-            | "dash"
-            | "cmd"
-            | "cmd.exe"
-            | "powershell"
-            | "powershell.exe"
-            | "pwsh"
-            | "pwsh.exe"
-            | "wsl"
-            | "wsl.exe"
-    ) {
+    if is_forbidden_editor_shell(editor_bin) {
         return Err(CrateRunError::Validation(
             "shell tidak diizinkan sebagai editor eksternal (ADR-003)".into(),
         ));
@@ -451,17 +433,242 @@ pub fn prepare_editor_argv(
     ))
 }
 
+fn is_forbidden_editor_shell(editor_bin: &str) -> bool {
+    let bin_name = editor_bin
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(editor_bin)
+        .to_ascii_lowercase();
+    matches!(
+        bin_name.as_str(),
+        "sh" | "bash"
+            | "zsh"
+            | "dash"
+            | "cmd"
+            | "cmd.exe"
+            | "powershell"
+            | "powershell.exe"
+            | "pwsh"
+            | "pwsh.exe"
+            | "wsl"
+            | "wsl.exe"
+    )
+}
+
+fn find_executable_in_path(program: &str) -> Option<PathBuf> {
+    let trimmed = program.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let raw = Path::new(trimmed);
+    if trimmed.contains('/') || trimmed.contains('\\') {
+        if raw.is_file() {
+            return Some(raw.to_path_buf());
+        }
+        #[cfg(windows)]
+        if raw.extension().is_none() {
+            for ext in ["exe", "cmd", "bat", "com"] {
+                let candidate = PathBuf::from(format!("{trimmed}.{ext}"));
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        return None;
+    }
+
+    let path_var = env::var_os("PATH")?;
+    #[cfg(windows)]
+    let exts: &[&str] = if raw.extension().is_some() {
+        &[""]
+    } else {
+        &["cmd", "exe", "bat", "com", ""]
+    };
+    #[cfg(not(windows))]
+    let exts: &[&str] = &[""];
+
+    for dir in env::split_paths(&path_var) {
+        for ext in exts {
+            let candidate = if ext.is_empty() {
+                dir.join(trimmed)
+            } else {
+                dir.join(format!("{trimmed}.{ext}"))
+            };
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn known_os_editor_paths(name: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let local = env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let pf = env::var_os("ProgramFiles").map(PathBuf::from);
+    let pf86 = env::var_os("ProgramFiles(x86)").map(PathBuf::from);
+    let rels: &[&str] = match name {
+        "code" => &[
+            r"Programs\Microsoft VS Code\bin\code.cmd",
+            r"Programs\Microsoft VS Code\Code.exe",
+            r"Microsoft VS Code\bin\code.cmd",
+            r"Microsoft VS Code\Code.exe",
+        ],
+        "code-insiders" => &[
+            r"Programs\Microsoft VS Code Insiders\bin\code-insiders.cmd",
+            r"Programs\Microsoft VS Code Insiders\Code - Insiders.exe",
+        ],
+        "cursor" => &[
+            r"Programs\cursor\resources\app\bin\cursor.cmd",
+            r"Programs\cursor\Cursor.exe",
+        ],
+        "windsurf" => &[
+            r"Programs\Windsurf\bin\windsurf.cmd",
+            r"Programs\Windsurf\Windsurf.exe",
+        ],
+        "codium" => &[
+            r"Programs\VSCodium\bin\codium.cmd",
+            r"Programs\VSCodium\VSCodium.exe",
+        ],
+        "zed" => &[r"Programs\Zed\Zed.exe"],
+        "subl" => &[r"Sublime Text\subl.exe", r"Sublime Text 3\subl.exe"],
+        "notepad++" => &[r"Notepad++\notepad++.exe"],
+        _ => &[],
+    };
+    for root in [local, pf, pf86].into_iter().flatten() {
+        for rel in rels {
+            out.push(root.join(rel));
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "macos")]
+fn known_os_editor_paths(name: &str) -> Vec<PathBuf> {
+    match name {
+        "code" => vec![PathBuf::from(
+            "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
+        )],
+        "cursor" => vec![PathBuf::from(
+            "/Applications/Cursor.app/Contents/Resources/app/bin/cursor",
+        )],
+        "windsurf" => vec![PathBuf::from(
+            "/Applications/Windsurf.app/Contents/Resources/app/bin/windsurf",
+        )],
+        "zed" => vec![PathBuf::from("/Applications/Zed.app/Contents/MacOS/cli")],
+        "subl" => vec![PathBuf::from(
+            "/Applications/Sublime Text.app/Contents/SharedSupport/bin/subl",
+        )],
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn known_os_editor_paths(_name: &str) -> Vec<PathBuf> {
+    Vec::new()
+}
+
+fn probe_editor_candidate(candidate: &str) -> Option<String> {
+    if candidate.trim().is_empty()
+        || candidate.starts_with('-')
+        || is_forbidden_editor_shell(candidate)
+    {
+        return None;
+    }
+    if let Some(found) = find_executable_in_path(candidate) {
+        return Some(found.to_string_lossy().to_string());
+    }
+    let lower = candidate.trim().to_ascii_lowercase();
+    for path in known_os_editor_paths(&lower) {
+        if path.is_file() {
+            return Some(path.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+/// Menyelesaikan biner editor eksternal lintas OS tanpa shell (PATH + lokasi instalasi umum).
+pub fn resolve_editor_program(editor_bin: &str) -> Result<String, CrateRunError> {
+    let trimmed = editor_bin.trim();
+    let auto_mode = trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto");
+    if !auto_mode {
+        if trimmed.starts_with('-') {
+            return Err(CrateRunError::Validation("nama editor tidak valid".into()));
+        }
+        if is_forbidden_editor_shell(trimmed) {
+            return Err(CrateRunError::Validation(
+                "shell tidak diizinkan sebagai editor eksternal (ADR-003)".into(),
+            ));
+        }
+        return probe_editor_candidate(trimmed).ok_or_else(|| {
+            CrateRunError::NotFound(format!(
+                "editor '{trimmed}' tidak ditemukan di PATH; atur editor di Pengaturan atau pastikan biner editor terpasang"
+            ))
+        });
+    }
+
+    for env_key in ["VISUAL", "EDITOR"] {
+        if let Ok(val) = env::var(env_key) {
+            let cand = val.trim();
+            if !cand.is_empty() && !cand.contains(char::is_whitespace) {
+                if let Some(found) = probe_editor_candidate(cand) {
+                    return Ok(found);
+                }
+            }
+        }
+    }
+
+    for name in [
+        "code",
+        "code-insiders",
+        "cursor",
+        "windsurf",
+        "codium",
+        "zed",
+        "subl",
+        "notepad++",
+        "nvim",
+        "vim",
+        "nano",
+    ] {
+        if let Some(found) = probe_editor_candidate(name) {
+            return Ok(found);
+        }
+    }
+
+    Err(CrateRunError::NotFound(
+        "editor eksternal (code, cursor, windsurf, zed, subl) tidak ditemukan; pilih atau isi jalur editor di Pengaturan".into(),
+    ))
+}
+
 pub fn open_in_editor(
     editor_bin: &str,
     project_root: &Path,
     rel_path: &str,
-) -> Result<(), CrateRunError> {
-    let (bin, args) = prepare_editor_argv(editor_bin, project_root, rel_path)?;
-    Command::new(bin)
-        .args(args)
+) -> Result<String, CrateRunError> {
+    let trimmed = editor_bin.trim();
+    let validate_bin = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        "code"
+    } else {
+        trimmed
+    };
+    let (_validated_bin, mut args) = prepare_editor_argv(validate_bin, project_root, rel_path)?;
+    let resolved = resolve_editor_program(trimmed)?;
+    let resolved_lower = resolved.to_ascii_lowercase();
+    if (resolved_lower.ends_with("notepad++.exe") || resolved_lower.ends_with("notepad.exe"))
+        && args.first().is_some_and(|a| a == "--")
+    {
+        args.remove(0);
+    }
+    let mut cmd = Command::new(&resolved);
+    if resolved_lower.ends_with(".cmd") || resolved_lower.ends_with(".bat") {
+        configure_background_command(&mut cmd);
+    }
+    cmd.args(&args)
         .spawn()
         .map_err(|e| CrateRunError::Internal(format!("gagal membuka editor eksternal: {e}")))?;
-    Ok(())
+    Ok(resolved)
 }
 
 /// Menyamarkan path home dan nama pengguna sebelum laporan doctor disalin (FR-50).
@@ -527,6 +734,18 @@ mod tests {
         assert_eq!(bin, "code");
         assert_eq!(args[0], "--");
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn resolve_editor_rejects_shells_and_missing_binary() {
+        assert!(matches!(
+            resolve_editor_program("cmd.exe"),
+            Err(CrateRunError::Validation(_))
+        ));
+        assert!(matches!(
+            resolve_editor_program("craterun-nonexistent-editor-xyz-999"),
+            Err(CrateRunError::NotFound(_))
+        ));
     }
 
     #[test]
