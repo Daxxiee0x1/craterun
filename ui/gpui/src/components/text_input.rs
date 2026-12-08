@@ -547,10 +547,12 @@ impl Element for TextInputElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let mut style = Style::default();
-        style.flex_grow = 1.0;
-        style.flex_shrink = 1.0;
-        style.flex_basis = px(0.0).into();
+        let mut style = Style {
+            flex_grow: 1.0,
+            flex_shrink: 1.0,
+            flex_basis: px(0.0).into(),
+            ..Default::default()
+        };
         style.min_size.width = px(0.0).into();
         style.size.height = window.line_height().into();
         (window.request_layout(style, [], cx), ())
