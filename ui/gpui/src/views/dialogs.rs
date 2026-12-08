@@ -171,16 +171,13 @@ fn render_import_modal(
     let raw_url = app.import_url_input.read(cx).value().to_string();
     let preview = preview_repo_input(&raw_url);
 
-    let mut checks_col = inset_card(pal)
-        .p_3()
-        .gap_2()
-        .child(
-            div()
-                .text_size(px(ty.meta))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(pal.text_muted)
-                .child(tr(loc, "import.checks_title")),
-        );
+    let mut checks_col = inset_card(pal).p_3().gap_2().child(
+        div()
+            .text_size(px(ty.meta))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(pal.text_muted)
+            .child(tr(loc, "import.checks_title")),
+    );
     for chk in &preview.checks {
         let color = if chk.passed {
             pal.trusted
@@ -721,12 +718,11 @@ fn render_preview_modal(
                     .gap_2()
                     .text_size(px(ty.body))
                     .text_color(pal.text_secondary)
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .pt(px(2.0))
-                            .child(icon_svg("icons/info.svg", 16.0, pal.sandbox)),
-                    )
+                    .child(div().flex_shrink_0().pt(px(2.0)).child(icon_svg(
+                        "icons/info.svg",
+                        16.0,
+                        pal.sandbox,
+                    )))
                     .child(
                         div()
                             .flex_1()

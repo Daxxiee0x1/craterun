@@ -99,6 +99,38 @@ impl RunnerState {
         requested_mode: &str,
         config: &RunConfig,
     ) -> Result<RunPreview, CrateRunError> {
+        let install_step = config.run.install.as_ref().map(|cmd| PreviewStep {
+            phase: RunPhase::Install,
+            command: cmd.clone(),
+            note: None,
+        });
+        self.create_preview_with_steps(
+            project_id,
+            trust_level,
+            needs_reconfirm,
+            requested_mode,
+            config,
+            Vec::new(),
+            install_step,
+            Vec::new(),
+            config.run.command.clone(),
+        )
+    }
+
+    /// Membuat pratinjau multi-tahap (pre-install venv, install, build, run) tanpa mengeksekusi apa pun.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_preview_with_steps(
+        &self,
+        project_id: &str,
+        trust_level: TrustLevel,
+        needs_reconfirm: bool,
+        requested_mode: &str,
+        config: &RunConfig,
+        pre_install_steps: Vec<PreviewStep>,
+        install_step: Option<PreviewStep>,
+        build_steps: Vec<PreviewStep>,
+        run_command: Vec<String>,
+    ) -> Result<RunPreview, CrateRunError> {
         let isolation = match requested_mode {
             "sandbox" => IsolationLevel::Container,
             "host" => IsolationLevel::HostEnv,
@@ -111,30 +143,34 @@ impl RunnerState {
         assert_run_allowed(trust_level, needs_reconfirm, isolation)?;
 
         let mut steps = Vec::new();
-        if let Some(install_argv) = &config.run.install {
+        steps.extend(pre_install_steps);
+        if let Some(ins) = install_step {
             if isolation == IsolationLevel::Container {
                 let rt = config
                     .runtime
                     .as_ref()
                     .map(|r| r.name)
                     .unwrap_or(craterun_core::RuntimeKind::Node);
-                let (hardened, note) = harden_untrusted_install_argv(rt, install_argv);
+                let (hardened, harden_note) = harden_untrusted_install_argv(rt, &ins.command);
+                let note = match (ins.note, harden_note) {
+                    (Some(a), Some(b)) => Some(format!("{a} {b}")),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b.to_string()),
+                    (None, None) => None,
+                };
                 steps.push(PreviewStep {
-                    phase: RunPhase::Install,
+                    phase: ins.phase,
                     command: hardened,
-                    note: note.map(ToString::to_string),
+                    note,
                 });
             } else {
-                steps.push(PreviewStep {
-                    phase: RunPhase::Install,
-                    command: install_argv.clone(),
-                    note: None,
-                });
+                steps.push(ins);
             }
         }
+        steps.extend(build_steps);
         steps.push(PreviewStep {
             phase: RunPhase::Run,
-            command: config.run.command.clone(),
+            command: run_command,
             note: None,
         });
 
@@ -317,24 +353,14 @@ impl RunnerState {
                     .unwrap_or(craterun_core::RuntimeKind::Node);
                 let ver = config.runtime.as_ref().and_then(|r| r.version.as_deref());
                 let plan = MiseManager.prepare_trusted_env(trust_level, rt, ver, cache_dir)?;
-                let prog = step
-                    .command
-                    .first()
-                    .cloned()
-                    .ok_or_else(|| CrateRunError::Validation("perintah kosong".into()))?;
-                let rest = step.command[1..].to_vec();
+                let (prog, rest) = resolve_host_command(&workdir, &step.command)?;
                 let mut env_all = plan.cache_env;
                 env_all.extend(config.env.clone());
                 env_all.extend(secret_env.clone());
                 (prog, rest, env_all)
             };
 
-            let resolved_program = if isolation == IsolationLevel::HostEnv {
-                craterun_os::resolve_host_program(&program)
-            } else {
-                program.clone()
-            };
-            let mut cmd = Command::new(&resolved_program);
+            let mut cmd = Command::new(&program);
             cmd.args(&args)
                 .current_dir(&workdir)
                 .envs(&extra_env)
@@ -473,6 +499,45 @@ impl RunnerState {
             pids.clear();
         }
     }
+}
+
+/// Menyelesaikan program host tanpa shell (venv lokal, python/pip lintas OS, dan `.cmd`/`.exe` Windows).
+fn resolve_host_command(
+    workdir: &Path,
+    command: &[String],
+) -> Result<(String, Vec<String>), CrateRunError> {
+    let Some((first, rest)) = command.split_first() else {
+        return Err(CrateRunError::Validation("perintah kosong".into()));
+    };
+
+    if matches!(first.as_str(), "python" | "python3") {
+        let py_argv = craterun_os::detect_python_argv();
+        if let Some((py_bin, py_prefix)) = py_argv.split_first() {
+            let mut args: Vec<String> = py_prefix.to_vec();
+            args.extend(rest.iter().cloned());
+            return Ok((craterun_os::resolve_host_program(py_bin), args));
+        }
+    }
+
+    if matches!(first.as_str(), "pip" | "pip3") {
+        let py_argv = craterun_os::detect_python_argv();
+        if let Some((py_bin, py_prefix)) = py_argv.split_first() {
+            let mut args: Vec<String> = py_prefix.to_vec();
+            args.push("-m".into());
+            args.push("pip".into());
+            args.extend(rest.iter().cloned());
+            return Ok((craterun_os::resolve_host_program(py_bin), args));
+        }
+    }
+
+    // Path relatif seperti `.venv/bin/python` diselesaikan terhadap `workdir` agar konsisten di POSIX dan Windows.
+    let first_path = Path::new(first);
+    if (first.contains('/') || first.contains('\\')) && first_path.is_relative() {
+        let joined = workdir.join(first_path);
+        return Ok((joined.to_string_lossy().to_string(), rest.to_vec()));
+    }
+
+    Ok((craterun_os::resolve_host_program(first), rest.to_vec()))
 }
 
 fn append_log_line(path: &Path, line: &LogLine) -> Result<(), CrateRunError> {

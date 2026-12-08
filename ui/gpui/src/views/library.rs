@@ -359,7 +359,12 @@ pub fn render_library(
                     .text_size(px(ty.meta))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(pal.text_muted)
-                    .child(div().flex_1().min_w_0().child(tr(loc, "library.col.project")))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(tr(loc, "library.col.project")),
+                    )
                     .child(
                         div()
                             .w(px(120.0))
@@ -474,15 +479,15 @@ pub fn render_library(
                                                 .text_color(pal.text_secondary)
                                                 .child(runtime_label),
                                         )
-                                        .child(
-                                            div().w(px(210.0)).flex_shrink_0().child(trust_badge(
+                                        .child(div().w(px(210.0)).flex_shrink_0().child(
+                                            trust_badge(
                                                 project.trust_level,
                                                 project.trust_needs_reconfirm,
                                                 loc,
                                                 pal,
                                                 ty,
-                                            )),
-                                        )
+                                            ),
+                                        ))
                                         .child(
                                             div()
                                                 .w(px(170.0))

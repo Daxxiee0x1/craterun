@@ -881,31 +881,7 @@ fn render_files_tab(
         .and_then(|w| w.git.as_ref())
         .map(|g| g.changes.len())
         .unwrap_or(0);
-    let node_missing_dirs: Vec<&'static str> = if app.fs_current_dir.is_empty()
-        && app
-            .fs_entries
-            .iter()
-            .any(|e| e.kind == "file" && e.name == "package.json")
-    {
-        let mut missing = Vec::new();
-        if !app
-            .fs_entries
-            .iter()
-            .any(|e| e.kind == "dir" && e.name == "node_modules")
-        {
-            missing.push("node_modules");
-        }
-        if !app
-            .fs_entries
-            .iter()
-            .any(|e| e.kind == "dir" && e.name == "dist")
-        {
-            missing.push("dist");
-        }
-        missing
-    } else {
-        Vec::new()
-    };
+    let preflight_notices = collect_root_preflight_notices(app);
 
     // Left sidebar: File tree + search + create file/folder
     let mut tree_list = div()
@@ -1087,68 +1063,73 @@ fn render_files_tab(
             }
             el.child(res_box)
         })
-        .when(!node_missing_dirs.is_empty(), |el| {
-            let missing_str = node_missing_dirs.join(", ");
-            el.child(
-                div()
-                    .p_3()
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(pal.warning_border)
-                    .bg(pal.warning_bg)
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .gap_2()
-                            .child(div().flex_shrink_0().pt(px(2.0)).child(icon_svg(
-                                "icons/untrusted.svg",
-                                15.0,
-                                pal.warning,
-                            )))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_size(px(ty.meta))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.warning)
-                                            .child(tr(loc, "files.node_preflight_title")),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(ty.meta))
-                                            .text_color(pal.warning)
-                                            .child(format!(
-                                                "{} {missing_str}. {}",
-                                                tr(loc, "files.node_preflight_desc"),
-                                                tr(loc, "files.node_preflight_hint")
-                                            )),
-                                    ),
-                            ),
-                    )
-                    .when(!project_blocked, |card| {
-                        card.child(secondary_button(
-                            "fs-node-preview-btn",
-                            tr(loc, "project.preview_run"),
-                            false,
-                            true,
-                            pal,
-                            ty,
-                            cx.listener(move |this, _, _, cx| {
-                                this.open_run_preview(pid_node.clone(), mode_node.clone(), cx);
-                            }),
-                        ))
-                    }),
-            )
+        .when(!preflight_notices.is_empty(), |mut el| {
+            for (idx, notice) in preflight_notices.iter().enumerate() {
+                let missing_str = notice.missing.join(", ");
+                let pid_btn = pid_node.clone();
+                let mode_btn = mode_node.clone();
+                el = el.child(
+                    div()
+                        .p_3()
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(pal.warning_border)
+                        .bg(pal.warning_bg)
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_start()
+                                .gap_2()
+                                .child(div().flex_shrink_0().pt(px(2.0)).child(icon_svg(
+                                    "icons/untrusted.svg",
+                                    15.0,
+                                    pal.warning,
+                                )))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_size(px(ty.meta))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(pal.warning)
+                                                .child(tr(loc, notice.title_key)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(ty.meta))
+                                                .text_color(pal.warning)
+                                                .child(format!(
+                                                    "{} {missing_str}. {}",
+                                                    tr(loc, "files.preflight_missing_desc"),
+                                                    tr(loc, notice.hint_key)
+                                                )),
+                                        ),
+                                ),
+                        )
+                        .when(!project_blocked, |card| {
+                            card.child(secondary_button(
+                                ("fs-preflight-preview-btn", idx),
+                                tr(loc, "project.preview_run"),
+                                false,
+                                true,
+                                pal,
+                                ty,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.open_run_preview(pid_btn.clone(), mode_btn.clone(), cx);
+                                }),
+                            ))
+                        }),
+                );
+            }
+            el
         })
         .child(tree_list)
         // Create new file / folder card (FR-41)
@@ -1186,34 +1167,30 @@ fn render_files_tab(
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(
-                            div().flex_1().min_w_0().flex().flex_col().child(
-                                compact_icon_button(
-                                    "fs-new-file",
-                                    "icons/file-code.svg",
-                                    tr(loc, "files.new_file_btn"),
-                                    pal,
-                                    ty,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.create_new_fs_entry("file", cx);
-                                    }),
-                                ),
+                        .child(div().flex_1().min_w_0().flex().flex_col().child(
+                            compact_icon_button(
+                                "fs-new-file",
+                                "icons/file-code.svg",
+                                tr(loc, "files.new_file_btn"),
+                                pal,
+                                ty,
+                                cx.listener(|this, _, _, cx| {
+                                    this.create_new_fs_entry("file", cx);
+                                }),
                             ),
-                        )
-                        .child(
-                            div().flex_1().min_w_0().flex().flex_col().child(
-                                compact_icon_button(
-                                    "fs-new-dir",
-                                    "icons/folder.svg",
-                                    tr(loc, "files.new_dir_btn"),
-                                    pal,
-                                    ty,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.create_new_fs_entry("dir", cx);
-                                    }),
-                                ),
+                        ))
+                        .child(div().flex_1().min_w_0().flex().flex_col().child(
+                            compact_icon_button(
+                                "fs-new-dir",
+                                "icons/folder.svg",
+                                tr(loc, "files.new_dir_btn"),
+                                pal,
+                                ty,
+                                cx.listener(|this, _, _, cx| {
+                                    this.create_new_fs_entry("dir", cx);
+                                }),
                             ),
-                        ),
+                        )),
                 ),
         );
 
@@ -1700,58 +1677,57 @@ fn render_config_tab(
                         .text_color(pal.sandbox)
                         .child(format!("L{}", app.config_selected_line + 1)),
                 )
-                .child(div().flex_1().min_w_0().child(app.config_line_input.clone())),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(app.config_line_input.clone()),
+                ),
         )
         .child(
-            inset_card(pal)
-                .flex_1()
-                .overflow_hidden()
-                .child(
-                    uniform_list(
-                        "config-toml-lines",
-                        line_count,
-                        cx.processor(move |this, range: std::ops::Range<usize>, _w, cx| {
-                            let mut out = Vec::with_capacity(range.len());
-                            for ix in range {
-                                let text = this.config_lines.get(ix).cloned().unwrap_or_default();
-                                let active = ix == this.config_selected_line;
-                                out.push(
-                                    div()
-                                        .id(("cfgline", ix))
-                                        .h(px(ty.line_height))
-                                        .px_3()
-                                        .flex()
-                                        .items_center()
-                                        .gap_3()
-                                        .font_family("IBM Plex Mono")
-                                        .text_size(px(ty.meta))
-                                        .bg(if active { pal.surface_hover } else { pal.bg })
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.config_selected_line = ix;
-                                            let v = this
-                                                .config_lines
-                                                .get(ix)
-                                                .cloned()
-                                                .unwrap_or_default();
-                                            this.config_line_input
-                                                .update(cx, |i, cx| i.set_value(v, cx));
-                                            cx.notify();
-                                        }))
-                                        .child(
-                                            div()
-                                                .w(px(36.0))
-                                                .text_color(pal.text_muted)
-                                                .child(format!("{:>3}", ix + 1)),
-                                        )
-                                        .child(div().text_color(pal.text_primary).child(text)),
-                                );
-                            }
-                            out
-                        }),
-                    )
-                    .size_full(),
-                ),
+            inset_card(pal).flex_1().overflow_hidden().child(
+                uniform_list(
+                    "config-toml-lines",
+                    line_count,
+                    cx.processor(move |this, range: std::ops::Range<usize>, _w, cx| {
+                        let mut out = Vec::with_capacity(range.len());
+                        for ix in range {
+                            let text = this.config_lines.get(ix).cloned().unwrap_or_default();
+                            let active = ix == this.config_selected_line;
+                            out.push(
+                                div()
+                                    .id(("cfgline", ix))
+                                    .h(px(ty.line_height))
+                                    .px_3()
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .font_family("IBM Plex Mono")
+                                    .text_size(px(ty.meta))
+                                    .bg(if active { pal.surface_hover } else { pal.bg })
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.config_selected_line = ix;
+                                        let v =
+                                            this.config_lines.get(ix).cloned().unwrap_or_default();
+                                        this.config_line_input
+                                            .update(cx, |i, cx| i.set_value(v, cx));
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .w(px(36.0))
+                                            .text_color(pal.text_muted)
+                                            .child(format!("{:>3}", ix + 1)),
+                                    )
+                                    .child(div().text_color(pal.text_primary).child(text)),
+                            );
+                        }
+                        out
+                    }),
+                )
+                .size_full(),
+            ),
         )
         .when_some(app.config_validation.as_ref(), |el, val| {
             if val.valid {
@@ -2035,12 +2011,11 @@ fn render_docs_tab(
                 .flex()
                 .items_start()
                 .gap_2()
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .pt(px(2.0))
-                        .child(icon_svg("icons/info.svg", 16.0, pal.sandbox)),
-                )
+                .child(div().flex_shrink_0().pt(px(2.0)).child(icon_svg(
+                    "icons/info.svg",
+                    16.0,
+                    pal.sandbox,
+                )))
                 .child(
                     div()
                         .flex_1()
@@ -2071,4 +2046,102 @@ fn short_ts(ts: &str) -> String {
     } else {
         ts.chars().take(8).collect()
     }
+}
+
+struct RootPreflightNotice {
+    title_key: &'static str,
+    hint_key: &'static str,
+    missing: Vec<&'static str>,
+}
+
+fn collect_root_preflight_notices(app: &CrateRunApp) -> Vec<RootPreflightNotice> {
+    if !app.fs_current_dir.is_empty() {
+        return Vec::new();
+    }
+    let has_file = |name: &str| {
+        app.fs_entries
+            .iter()
+            .any(|e| e.kind == "file" && e.name == name)
+    };
+    let has_dir = |name: &str| {
+        app.fs_entries
+            .iter()
+            .any(|e| e.kind == "dir" && e.name == name)
+    };
+
+    let mut notices = Vec::new();
+
+    if has_file("package.json") {
+        let mut missing = Vec::new();
+        if !has_dir("node_modules") {
+            missing.push("node_modules");
+        }
+        if !has_dir("dist") {
+            missing.push("dist");
+        }
+        if !missing.is_empty() {
+            notices.push(RootPreflightNotice {
+                title_key: "files.node_preflight_title",
+                hint_key: "files.node_preflight_hint",
+                missing,
+            });
+        }
+    }
+
+    if has_file("Cargo.toml") {
+        let install_is_cargo_build = app
+            .workspace
+            .as_ref()
+            .and_then(|w| w.config.as_ref())
+            .and_then(|c| c.config.as_ref())
+            .and_then(|rc| rc.run.install.as_deref())
+            .is_some_and(|args| args.len() >= 2 && args[0] == "cargo" && args[1] == "build");
+        if !has_dir("target") || install_is_cargo_build {
+            notices.push(RootPreflightNotice {
+                title_key: "files.rust_preflight_title",
+                hint_key: "files.rust_preflight_hint",
+                missing: vec!["target/release"],
+            });
+        }
+    }
+
+    if has_file("go.mod") {
+        let has_output = has_dir("bin") || has_dir("dist") || has_dir("build");
+        let install_is_go_tidy = app
+            .workspace
+            .as_ref()
+            .and_then(|w| w.config.as_ref())
+            .and_then(|c| c.config.as_ref())
+            .and_then(|rc| rc.run.install.as_deref())
+            .is_some_and(|args| {
+                args.len() >= 3 && args[0] == "go" && args[1] == "mod" && args[2] == "tidy"
+            });
+        let mut missing = Vec::new();
+        if !has_dir("vendor") && !has_output {
+            missing.push("vendor/bin");
+        }
+        if !has_dir("vendor") && install_is_go_tidy && !has_file("go.sum") {
+            missing.push("go.sum");
+        }
+        if !missing.is_empty() {
+            notices.push(RootPreflightNotice {
+                title_key: "files.go_preflight_title",
+                hint_key: "files.go_preflight_hint",
+                missing,
+            });
+        }
+    }
+
+    if (has_file("requirements.txt") || has_file("pyproject.toml"))
+        && !has_dir(".venv")
+        && !has_dir("venv")
+    {
+        notices.push(RootPreflightNotice {
+            title_key: "files.python_preflight_title",
+            hint_key: "files.python_preflight_hint",
+            missing: vec![".venv"],
+        });
+    }
+
+    notices
 }

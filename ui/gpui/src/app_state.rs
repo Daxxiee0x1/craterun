@@ -1436,13 +1436,8 @@ impl CrateRunApp {
                     if !validation.valid {
                         return Ok::<_, IpcCallError>((validation, None));
                     }
-                    let sha = write_fs_file(
-                        &pid,
-                        ".craterun.toml",
-                        &text,
-                        base_sha.as_deref(),
-                        loc,
-                    )?;
+                    let sha =
+                        write_fs_file(&pid, ".craterun.toml", &text, base_sha.as_deref(), loc)?;
                     Ok((validation, Some(sha)))
                 })
                 .await;

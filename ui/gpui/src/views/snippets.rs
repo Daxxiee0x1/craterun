@@ -269,11 +269,13 @@ pub fn render_snippets(
                             .text_color(pal.text_primary)
                             .child(snip.name.clone()),
                     )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .child(trust_badge(snip.trust_level, false, loc, pal, ty)),
-                    ),
+                    .child(div().flex_shrink_0().child(trust_badge(
+                        snip.trust_level,
+                        false,
+                        loc,
+                        pal,
+                        ty,
+                    ))),
             )
             .when(!snip.description.is_empty(), |el| {
                 el.child(
@@ -366,8 +368,8 @@ pub fn render_snippets(
                 div()
                     .max_w(px(360.0))
                     .text_center()
-            .text_size(px(ty.body))
-            .text_color(pal.text_muted)
+                    .text_size(px(ty.body))
+                    .text_color(pal.text_muted)
                     .child(tr(loc, "files.empty_selection")),
             )
     };

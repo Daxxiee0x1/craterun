@@ -6,7 +6,7 @@ use std::path::Path;
 
 use craterun_core::{
     CrateRunError, DetectionResult, ErrorGuidance, PortsConfig, ProjectMetaConfig, RunConfig,
-    RunSectionConfig, RuntimeConfig, RuntimeKind,
+    RunPhase, RunSectionConfig, RuntimeConfig, RuntimeKind,
 };
 use serde::{Deserialize, Serialize};
 
@@ -718,6 +718,21 @@ fn parse_ports_section(
     Some(PortsConfig { expose })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreflightStep {
+    pub phase: RunPhase,
+    pub command: Vec<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreflightPlan {
+    pub pre_install_steps: Vec<PreflightStep>,
+    pub install_step: Option<PreflightStep>,
+    pub build_steps: Vec<PreflightStep>,
+    pub run_command: Vec<String>,
+}
+
 /// Deteksi runtime dan usulan run config tanpa mengeksekusi apa pun (FR-03, T-012).
 pub fn detect_project(root: &Path) -> Result<DetectionResult, CrateRunError> {
     let mut found: Vec<(RuntimeKind, Option<String>, String)> = Vec::new();
@@ -725,7 +740,7 @@ pub fn detect_project(root: &Path) -> Result<DetectionResult, CrateRunError> {
 
     let pkg_path = root.join("package.json");
     let nvmrc_path = root.join(".nvmrc");
-    let mut node_scripts: Option<serde_json::Map<String, serde_json::Value>> = None;
+    let mut node_pkg_json: Option<serde_json::Value> = None;
     if pkg_path.is_file() || nvmrc_path.is_file() {
         let mut pkg_ver = None;
         let mut nvm_ver = None;
@@ -734,9 +749,7 @@ pub fn detect_project(root: &Path) -> Result<DetectionResult, CrateRunError> {
                 if let Some(eng) = v.pointer("/engines/node").and_then(|x| x.as_str()) {
                     pkg_ver = extract_digits_version(eng);
                 }
-                if let Some(scripts) = v.get("scripts").and_then(|x| x.as_object()) {
-                    node_scripts = Some(scripts.clone());
-                }
+                node_pkg_json = Some(v);
             }
         }
         if let Ok(raw) = fs::read_to_string(&nvmrc_path) {
@@ -771,12 +784,20 @@ pub fn detect_project(root: &Path) -> Result<DetectionResult, CrateRunError> {
     let cargo = root.join("Cargo.toml");
     let rust_tc = root.join("rust-toolchain.toml");
     if cargo.is_file() || rust_tc.is_file() {
+        let rust_ver = fs::read_to_string(&rust_tc).ok().and_then(|raw| {
+            toml::from_str::<toml::Value>(&raw).ok().and_then(|v| {
+                v.get("toolchain")
+                    .and_then(|t| t.get("channel"))
+                    .and_then(|c| c.as_str())
+                    .and_then(extract_digits_version)
+            })
+        });
         let src = if cargo.is_file() {
             "Cargo.toml"
         } else {
             "rust-toolchain.toml"
         };
-        found.push((RuntimeKind::Rust, None, src.to_string()));
+        found.push((RuntimeKind::Rust, rust_ver, src.to_string()));
     }
 
     let gomod = root.join("go.mod");
@@ -789,6 +810,15 @@ pub fn detect_project(root: &Path) -> Result<DetectionResult, CrateRunError> {
             })
         });
         found.push((RuntimeKind::Go, ver, "go.mod".into()));
+    }
+
+    // Deteksi proyek Python mandiri hanya jika belum ada manifest ekosistem lain.
+    if found.is_empty() {
+        if root.join("main.py").is_file() {
+            found.push((RuntimeKind::Python, Some("3.12".into()), "main.py".into()));
+        } else if root.join("app.py").is_file() {
+            found.push((RuntimeKind::Python, Some("3.12".into()), "app.py".into()));
+        }
     }
 
     if found.len() > 1 {
@@ -804,20 +834,10 @@ pub fn detect_project(root: &Path) -> Result<DetectionResult, CrateRunError> {
 
     let (proposed_config, proposed_toml) = if let Some((rt, ver, _)) = &primary {
         let (install, command) = match rt {
-            RuntimeKind::Node => detect_node_commands(root, node_scripts.as_ref()),
-            RuntimeKind::Python => (
-                reqs.is_file().then(|| {
-                    vec![
-                        "pip".into(),
-                        "install".into(),
-                        "-r".into(),
-                        "requirements.txt".into(),
-                    ]
-                }),
-                vec!["python".into(), "main.py".into()],
-            ),
-            RuntimeKind::Rust => (None, vec!["cargo".into(), "run".into()]),
-            RuntimeKind::Go => (None, vec!["go".into(), "run".into(), ".".into()]),
+            RuntimeKind::Node => detect_node_commands(root, node_pkg_json.as_ref()),
+            RuntimeKind::Python => detect_python_commands(root),
+            RuntimeKind::Rust => detect_rust_commands(root),
+            RuntimeKind::Go => detect_go_commands(root),
         };
         let cfg = RunConfig {
             project: None,
@@ -872,10 +892,208 @@ pub fn detect_project(root: &Path) -> Result<DetectionResult, CrateRunError> {
     })
 }
 
+/// Menyisipkan tahap install/build preflight yang hilang pada konfigurasi proyek (Node, Rust, Go, Python).
+pub fn apply_project_preflight(root: &Path, mut cfg: RunConfig) -> RunConfig {
+    let workdir = resolve_workdir_path(root, &cfg.run.workdir);
+
+    if workdir.join("package.json").is_file() {
+        let is_npm_run = is_npm_run_command(&cfg.run.command);
+        let missing_dirs = !workdir.join("node_modules").is_dir() || !workdir.join("dist").is_dir();
+        let has_npm_lock = workdir.join("package-lock.json").is_file()
+            || workdir.join("npm-shrinkwrap.json").is_file();
+        let replacing_ci_without_lock = !has_npm_lock
+            && cfg
+                .run
+                .install
+                .as_deref()
+                .is_some_and(|args| args.len() >= 2 && args[0] == "npm" && args[1] == "ci");
+
+        if (is_npm_run && missing_dirs && cfg.run.install.is_none()) || replacing_ci_without_lock {
+            cfg.run.install = Some(vec!["npm".into(), "install".into()]);
+        }
+    }
+
+    if workdir.join("Cargo.toml").is_file() && cfg.run.install.is_none() {
+        if let Some(build_cmd) = rust_preflight_build_for_command(&workdir, &cfg.run.command) {
+            cfg.run.install = Some(build_cmd);
+        }
+    }
+
+    if workdir.join("go.mod").is_file()
+        && cfg.run.install.is_none()
+        && is_go_run_command(&cfg.run.command)
+    {
+        if let Some(go_install) = go_preflight_install(&workdir) {
+            cfg.run.install = Some(go_install);
+        }
+    }
+
+    if cfg.run.install.is_none() && is_python_run_command(&cfg.run.command) {
+        if let Some(py_install) = python_preflight_install(&workdir) {
+            cfg.run.install = Some(py_install);
+        }
+    }
+
+    cfg
+}
+
+/// Menyusun urutan langkah preflight (venv, install, build) dan perintah run untuk pratinjau.
+pub fn plan_preflight_steps(
+    root: &Path,
+    cfg: &RunConfig,
+    use_python_venv: bool,
+    windows_host_venv: bool,
+) -> PreflightPlan {
+    let workdir = resolve_workdir_path(root, &cfg.run.workdir);
+    let mut pre_install_steps = Vec::new();
+    let mut build_steps = Vec::new();
+    let mut run_command = cfg.run.command.clone();
+    let mut install_argv = cfg.run.install.clone();
+    let mut install_phase = RunPhase::Install;
+    let mut install_note = None;
+
+    if install_argv
+        .as_deref()
+        .is_some_and(|args| args.len() >= 2 && args[0] == "cargo" && args[1] == "build")
+    {
+        install_phase = RunPhase::Build;
+        if !workdir.join("target").join("release").is_dir()
+            && install_argv
+                .as_deref()
+                .is_some_and(|args| args.iter().any(|a| a == "--release" || a == "-r"))
+        {
+            install_note = Some(
+                "Direktori target/release belum ada; membangun rilis Cargo sebelum menjalankan."
+                    .into(),
+            );
+        }
+    }
+
+    if workdir.join("package.json").is_file() && !workdir.join("dist").is_dir() {
+        let pkg = fs::read_to_string(workdir.join("package.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+        if node_needs_build_step(pkg.as_ref(), &cfg.run.command) {
+            build_steps.push(PreflightStep {
+                phase: RunPhase::Build,
+                command: vec!["npm".into(), "run".into(), "build".into()],
+                note: Some(
+                    "Direktori dist belum ada; menjalankan npm run build sebelum perintah run."
+                        .into(),
+                ),
+            });
+        }
+    }
+
+    let has_py_manifest =
+        workdir.join("requirements.txt").is_file() || workdir.join("pyproject.toml").is_file();
+    let is_python_project = cfg
+        .runtime
+        .as_ref()
+        .is_some_and(|r| r.name == RuntimeKind::Python)
+        || (has_py_manifest
+            && (is_python_run_command(&cfg.run.command)
+                || install_argv.as_deref().is_some_and(is_pip_install_command)));
+
+    if is_python_project {
+        let existing_venv = detect_existing_venv_python(&workdir, windows_host_venv);
+        let has_pip_install = install_argv.as_deref().is_some_and(is_pip_install_command);
+        let target_venv_py = if let Some(existing) = existing_venv {
+            Some(existing)
+        } else if use_python_venv && has_pip_install {
+            pre_install_steps.push(PreflightStep {
+                phase: RunPhase::Install,
+                command: vec!["python".into(), "-m".into(), "venv".into(), ".venv".into()],
+                note: Some(
+                    "Direktori .venv belum ada; menyiapkan virtual environment Python sebelum memasang dependensi."
+                        .into(),
+                ),
+            });
+            Some(default_venv_python_path(windows_host_venv).to_string())
+        } else {
+            None
+        };
+
+        if let Some(venv_py) = target_venv_py {
+            if let Some(ins) = install_argv.take() {
+                install_argv = Some(rewrite_python_command_for_venv(&ins, &venv_py));
+            }
+            run_command = rewrite_python_command_for_venv(&run_command, &venv_py);
+        } else if has_pip_install && !has_python_venv_dir(&workdir) {
+            install_note = Some(
+                "Virtual environment .venv tidak tersedia di host ini; menjalankan pemasangan pip dengan interpreter Python aktif."
+                    .into(),
+            );
+        }
+    }
+
+    let install_step = install_argv.map(|command| PreflightStep {
+        phase: install_phase,
+        command,
+        note: install_note,
+    });
+
+    PreflightPlan {
+        pre_install_steps,
+        install_step,
+        build_steps,
+        run_command,
+    }
+}
+
+fn resolve_workdir_path(root: &Path, workdir: &str) -> std::path::PathBuf {
+    if workdir.is_empty() || workdir == "." {
+        root.to_path_buf()
+    } else {
+        root.join(workdir)
+    }
+}
+
+fn is_npm_run_command(command: &[String]) -> bool {
+    matches!(command, [bin, arg] if bin == "npm" && arg == "start")
+        || matches!(
+            command,
+            [bin, sub, script]
+                if bin == "npm"
+                    && sub == "run"
+                    && matches!(script.as_str(), "dev" | "start" | "preview")
+        )
+}
+
+fn node_needs_build_step(pkg: Option<&serde_json::Value>, command: &[String]) -> bool {
+    let Some(scripts) = pkg
+        .and_then(|v| v.get("scripts"))
+        .and_then(|s| s.as_object())
+    else {
+        return false;
+    };
+    if !scripts.contains_key("build") {
+        return false;
+    }
+    if matches!(command, [bin, sub, script] if bin == "npm" && sub == "run" && script == "preview")
+        || matches!(command, [bin, entry, ..] if bin == "node" && entry.contains("dist"))
+    {
+        return true;
+    }
+    let is_npm_start = matches!(command, [bin, arg] if bin == "npm" && arg == "start")
+        || matches!(
+            command,
+            [bin, sub, script] if bin == "npm" && sub == "run" && script == "start"
+        );
+    is_npm_start
+        && scripts
+            .get("start")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| s.contains("dist") || s.contains("build"))
+}
+
 fn detect_node_commands(
     root: &Path,
-    scripts: Option<&serde_json::Map<String, serde_json::Value>>,
+    pkg_json: Option<&serde_json::Value>,
 ) -> (Option<Vec<String>>, Vec<String>) {
+    let scripts = pkg_json
+        .and_then(|v| v.get("scripts"))
+        .and_then(|s| s.as_object());
     let has_node_modules = root.join("node_modules").is_dir();
     let has_dist = root.join("dist").is_dir();
     let has_npm_lock =
@@ -893,10 +1111,385 @@ fn detect_node_commands(
         Some(map) if map.contains_key("preview") => {
             vec!["npm".into(), "run".into(), "preview".into()]
         }
-        _ => vec!["npm".into(), "start".into()],
+        _ => detect_node_fallback_command(root, pkg_json),
     };
 
     (install, command)
+}
+
+fn detect_node_fallback_command(root: &Path, pkg_json: Option<&serde_json::Value>) -> Vec<String> {
+    if let Some(main_entry) = pkg_json
+        .and_then(|v| v.get("main"))
+        .and_then(|m| m.as_str())
+    {
+        let clean = main_entry.trim();
+        if !clean.is_empty()
+            && !clean.starts_with('/')
+            && !clean.contains("..")
+            && root.join(clean).is_file()
+        {
+            return vec!["node".into(), clean.to_string()];
+        }
+    }
+    for candidate in ["index.js", "server.js", "app.js", "src/index.js"] {
+        if root.join(candidate).is_file() {
+            return vec!["node".into(), candidate.to_string()];
+        }
+    }
+    vec!["npm".into(), "start".into()]
+}
+
+fn detect_rust_commands(root: &Path) -> (Option<Vec<String>>, Vec<String>) {
+    let has_target_release = root.join("target").join("release").is_dir();
+    let bin_arg = detect_rust_explicit_bin(root);
+
+    let install = if has_target_release {
+        None
+    } else {
+        let mut build = vec!["cargo".into(), "build".into(), "--release".into()];
+        if let Some(bin) = &bin_arg {
+            build.push("--bin".into());
+            build.push(bin.clone());
+        }
+        Some(build)
+    };
+
+    let mut command = vec!["cargo".into(), "run".into(), "--release".into()];
+    if let Some(bin) = bin_arg {
+        command.push("--bin".into());
+        command.push(bin);
+    }
+
+    (install, command)
+}
+
+fn detect_rust_explicit_bin(root: &Path) -> Option<String> {
+    let raw = fs::read_to_string(root.join("Cargo.toml")).ok()?;
+    if raw.len() > MAX_TOML_BYTES {
+        return None;
+    }
+    let val: toml::Value = toml::from_str(&raw).ok()?;
+    if val
+        .get("package")
+        .and_then(|p| p.get("default-run"))
+        .and_then(|v| v.as_str())
+        .is_some()
+    {
+        return None;
+    }
+    let bins = val.get("bin").and_then(|v| v.as_array())?;
+    if bins.len() >= 2 {
+        return bins[0]
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+    }
+    None
+}
+
+fn rust_preflight_build_for_command(workdir: &Path, command: &[String]) -> Option<Vec<String>> {
+    if !matches!(command, [bin, sub, ..] if bin == "cargo" && sub == "run") {
+        return None;
+    }
+    let wants_release = command.iter().any(|a| a == "--release" || a == "-r");
+    let has_release = workdir.join("target").join("release").is_dir();
+    let has_debug = workdir.join("target").join("debug").is_dir();
+
+    if wants_release && !has_release {
+        Some(vec!["cargo".into(), "build".into(), "--release".into()])
+    } else if !wants_release && !has_release && !has_debug {
+        Some(vec!["cargo".into(), "build".into()])
+    } else {
+        None
+    }
+}
+
+fn detect_go_commands(root: &Path) -> (Option<Vec<String>>, Vec<String>) {
+    let install = go_preflight_install(root);
+    let entry = detect_go_entrypoint(root);
+    (install, vec!["go".into(), "run".into(), entry])
+}
+
+fn is_go_run_command(command: &[String]) -> bool {
+    matches!(command, [bin, sub, ..] if bin == "go" && sub == "run")
+}
+
+fn go_mod_has_requires(workdir: &Path) -> bool {
+    let Ok(raw) = fs::read_to_string(workdir.join("go.mod")) else {
+        return false;
+    };
+    raw.lines().any(|line| {
+        let trimmed = line.trim();
+        trimmed.starts_with("require ") || trimmed == "require (" || trimmed.starts_with("require(")
+    })
+}
+
+fn go_preflight_install(workdir: &Path) -> Option<Vec<String>> {
+    let has_vendor = workdir.join("vendor").is_dir();
+    let has_output = workdir.join("bin").is_dir()
+        || workdir.join("dist").is_dir()
+        || workdir.join("build").is_dir();
+    let has_go_sum = workdir.join("go.sum").is_file();
+    let has_requires = go_mod_has_requires(workdir);
+
+    if has_vendor {
+        return None;
+    }
+    if has_requires && !has_go_sum {
+        return Some(vec!["go".into(), "mod".into(), "tidy".into()]);
+    }
+    if !has_output {
+        return Some(vec!["go".into(), "mod".into(), "download".into()]);
+    }
+    None
+}
+
+fn detect_go_entrypoint(root: &Path) -> String {
+    if root.join("main.go").is_file() || dir_has_go_main_package(root) {
+        return ".".into();
+    }
+    let cmd_dir = root.join("cmd");
+    if let Ok(entries) = fs::read_dir(&cmd_dir) {
+        let mut subdirs: Vec<String> = entries
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        subdirs.sort();
+        for sub in subdirs {
+            let p = cmd_dir.join(&sub);
+            if p.join("main.go").is_file() || dir_has_go_main_package(&p) {
+                return format!("./cmd/{sub}");
+            }
+        }
+    }
+    ".".into()
+}
+
+fn dir_has_go_main_package(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("go") {
+            continue;
+        }
+        if path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|n| n.ends_with("_test.go"))
+        {
+            continue;
+        }
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if raw
+                .lines()
+                .take(40)
+                .any(|line| line.trim() == "package main")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn detect_python_commands(root: &Path) -> (Option<Vec<String>>, Vec<String>) {
+    let install = python_detect_install(root);
+    let command = detect_python_entrypoint(root);
+    (install, command)
+}
+
+fn python_detect_install(workdir: &Path) -> Option<Vec<String>> {
+    if workdir.join("requirements.txt").is_file() {
+        Some(vec![
+            "python".into(),
+            "-m".into(),
+            "pip".into(),
+            "install".into(),
+            "-r".into(),
+            "requirements.txt".into(),
+        ])
+    } else if workdir.join("pyproject.toml").is_file() && !has_python_venv_dir(workdir) {
+        Some(vec![
+            "python".into(),
+            "-m".into(),
+            "pip".into(),
+            "install".into(),
+            ".".into(),
+        ])
+    } else {
+        None
+    }
+}
+
+fn python_preflight_install(workdir: &Path) -> Option<Vec<String>> {
+    if has_python_venv_dir(workdir) {
+        return None;
+    }
+    python_detect_install(workdir)
+}
+
+fn detect_python_entrypoint(root: &Path) -> Vec<String> {
+    let reqs_lower = fs::read_to_string(root.join("requirements.txt"))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let uses_streamlit = reqs_lower.lines().any(|line| {
+        let trimmed = line.trim();
+        trimmed == "streamlit"
+            || trimmed.starts_with("streamlit=")
+            || trimmed.starts_with("streamlit>")
+            || trimmed.starts_with("streamlit<")
+            || trimmed.starts_with("streamlit~")
+    });
+
+    if root.join("manage.py").is_file() {
+        return vec!["python".into(), "manage.py".into(), "runserver".into()];
+    }
+
+    for candidate in [
+        "main.py",
+        "app.py",
+        "run.py",
+        "server.py",
+        "index.py",
+        "bot.py",
+        "cli.py",
+        "src/main.py",
+        "src/app.py",
+    ] {
+        let full = root.join(candidate);
+        if full.is_file() {
+            if uses_streamlit && matches!(candidate, "app.py" | "main.py") {
+                if let Ok(src) = fs::read_to_string(&full) {
+                    if src.contains("import streamlit") || src.contains("from streamlit") {
+                        return vec![
+                            "python".into(),
+                            "-m".into(),
+                            "streamlit".into(),
+                            "run".into(),
+                            candidate.into(),
+                        ];
+                    }
+                }
+            }
+            return vec!["python".into(), candidate.into()];
+        }
+    }
+
+    if let Ok(entries) = fs::read_dir(root) {
+        let mut py_files: Vec<String> = entries
+            .flatten()
+            .filter(|e| e.path().is_file())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|name| {
+                name.ends_with(".py")
+                    && name != "setup.py"
+                    && name != "conftest.py"
+                    && !name.starts_with("test_")
+                    && !name.ends_with("_test.py")
+                    && !name.starts_with('_')
+            })
+            .collect();
+        py_files.sort();
+        if py_files.len() == 1 {
+            return vec!["python".into(), py_files.remove(0)];
+        }
+    }
+
+    vec!["python".into(), "main.py".into()]
+}
+
+fn has_python_venv_dir(workdir: &Path) -> bool {
+    workdir.join(".venv").is_dir() || workdir.join("venv").is_dir()
+}
+
+fn default_venv_python_path(windows_host_venv: bool) -> &'static str {
+    if windows_host_venv {
+        r".venv\Scripts\python.exe"
+    } else {
+        ".venv/bin/python"
+    }
+}
+
+fn detect_existing_venv_python(workdir: &Path, windows_host_venv: bool) -> Option<String> {
+    let candidates: &[&str] = if windows_host_venv {
+        &[
+            r".venv\Scripts\python.exe",
+            r"venv\Scripts\python.exe",
+            ".venv/bin/python",
+            "venv/bin/python",
+        ]
+    } else {
+        &[
+            ".venv/bin/python",
+            "venv/bin/python",
+            ".venv/bin/python3",
+            "venv/bin/python3",
+        ]
+    };
+    for rel in candidates {
+        if workdir.join(rel).is_file() {
+            return Some((*rel).to_string());
+        }
+    }
+    None
+}
+
+fn is_python_run_command(command: &[String]) -> bool {
+    let Some(first) = command.first() else {
+        return false;
+    };
+    let lower = first.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "python" | "python3" | "py" | "pytest" | "uvicorn" | "gunicorn" | "flask" | "streamlit"
+    ) || lower.ends_with("/python")
+        || lower.ends_with("/python3")
+        || lower.ends_with(r"\python.exe")
+}
+
+fn is_pip_install_command(command: &[String]) -> bool {
+    matches!(command, [bin, sub, ..] if matches!(bin.as_str(), "pip" | "pip3") && sub == "install")
+        || matches!(
+            command,
+            [bin, flag, mod_name, sub, ..]
+                if is_python_executable_name(bin)
+                    && flag == "-m"
+                    && mod_name == "pip"
+                    && sub == "install"
+        )
+}
+
+fn is_python_executable_name(bin: &str) -> bool {
+    let lower = bin.to_ascii_lowercase();
+    matches!(lower.as_str(), "python" | "python3" | "py")
+        || lower.ends_with("/python")
+        || lower.ends_with("/python3")
+        || lower.ends_with(r"\python.exe")
+}
+
+fn rewrite_python_command_for_venv(command: &[String], venv_py: &str) -> Vec<String> {
+    let Some((first, rest)) = command.split_first() else {
+        return Vec::new();
+    };
+    if matches!(first.as_str(), "python" | "python3") {
+        let mut out = Vec::with_capacity(command.len());
+        out.push(venv_py.to_string());
+        out.extend(rest.iter().cloned());
+        return out;
+    }
+    if matches!(first.as_str(), "pip" | "pip3") {
+        let mut out = Vec::with_capacity(command.len() + 2);
+        out.push(venv_py.to_string());
+        out.push("-m".into());
+        out.push("pip".into());
+        out.extend(rest.iter().cloned());
+        return out;
+    }
+    command.to_vec()
 }
 
 fn extract_digits_version(raw: &str) -> Option<String> {
@@ -1038,6 +1631,134 @@ pub fn diagnose_stderr(stderr_text: &str) -> Vec<ErrorGuidance> {
                     .into(),
             ],
             suggested_command: Some(vec!["npm".into(), "install".into()]),
+        });
+    }
+
+    if stderr_text.contains("could not determine which binary to run") {
+        out.push(ErrorGuidance {
+            code: "RUST_MULTIPLE_BINS".into(),
+            title: "Cargo menemukan lebih dari satu target biner".into(),
+            cause: "Proyek Rust ini memiliki beberapa target [[bin]] tanpa default-run.".into(),
+            steps: vec![
+                "Tambahkan --bin <nama_biner> pada perintah run di .craterun.toml atau atur default-run di Cargo.toml."
+                    .into(),
+            ],
+            suggested_command: None,
+        });
+    }
+
+    if stderr_text.contains("a bin target must be available for `cargo run`") {
+        out.push(ErrorGuidance {
+            code: "RUST_NO_BIN_TARGET".into(),
+            title: "Crate Rust ini tidak memiliki target biner untuk cargo run".into(),
+            cause: "Cargo.toml hanya mendefinisikan library (src/lib.rs) tanpa src/main.rs atau [[bin]]."
+                .into(),
+            steps: vec![
+                "Jalankan cargo test atau tentukan contoh/biner yang tepat di .craterun.toml."
+                    .into(),
+            ],
+            suggested_command: Some(vec!["cargo".into(), "test".into()]),
+        });
+    }
+
+    if stderr_text.contains("missing go.sum entry") {
+        out.push(ErrorGuidance {
+            code: "GO_MISSING_GOSUM".into(),
+            title: "Checksum modul di go.sum belum lengkap".into(),
+            cause: "go.mod merujuk modul yang entri go.sum-nya belum sinkron.".into(),
+            steps: vec![
+                "Jalankan go mod tidy sebelum go run agar go.sum diperbarui dan modul diunduh."
+                    .into(),
+            ],
+            suggested_command: Some(vec!["go".into(), "mod".into(), "tidy".into()]),
+        });
+    }
+
+    if stderr_text.contains("no required module provides package")
+        || stderr_text.contains("cannot find package")
+    {
+        out.push(ErrorGuidance {
+            code: "GO_MISSING_MODULE".into(),
+            title: "Dependensi modul Go belum terunduh".into(),
+            cause: "Paket Go yang diimpor belum tersedia di cache modul atau direktori vendor."
+                .into(),
+            steps: vec!["Jalankan go mod download sebelum menjalankan proyek Go.".into()],
+            suggested_command: Some(vec!["go".into(), "mod".into(), "download".into()]),
+        });
+    }
+
+    if stderr_text.contains("no Go files in") {
+        out.push(ErrorGuidance {
+            code: "GO_NO_ROOT_FILES".into(),
+            title: "Tidak ada berkas .go di direktori target".into(),
+            cause: "Entrypoint proyek Go kemungkinan berada di subfolder seperti ./cmd/<nama>."
+                .into(),
+            steps: vec![
+                "Periksa folder cmd/ lalu arahkan perintah go run ke paket utama di .craterun.toml."
+                    .into(),
+            ],
+            suggested_command: None,
+        });
+    }
+
+    if let Some(idx) = stderr_text.find("ModuleNotFoundError: No module named '") {
+        let rest = &stderr_text[idx + "ModuleNotFoundError: No module named '".len()..];
+        if let Some(end) = rest.find('\'') {
+            let module = &rest[..end];
+            if !module.is_empty() {
+                out.push(ErrorGuidance {
+                    code: "PYTHON_MISSING_MODULE".into(),
+                    title: format!("Modul Python '{module}' belum terpasang"),
+                    cause: "Dependensi dari requirements.txt belum terpasang di environment Python aktif."
+                        .into(),
+                    steps: vec![
+                        "Pasang dependensi lewat python -m pip install -r requirements.txt di dalam .venv proyek."
+                            .into(),
+                    ],
+                    suggested_command: Some(vec![
+                        "python".into(),
+                        "-m".into(),
+                        "pip".into(),
+                        "install".into(),
+                        "-r".into(),
+                        "requirements.txt".into(),
+                    ]),
+                });
+            }
+        }
+    }
+
+    if stderr_text.contains("externally-managed-environment") {
+        out.push(ErrorGuidance {
+            code: "PYTHON_EXTERNALLY_MANAGED".into(),
+            title: "Python sistem menolak pemasangan pip global (PEP 668)".into(),
+            cause: "Distro Linux/macOS ini mewajibkan virtual environment (.venv) untuk pip install."
+                .into(),
+            steps: vec![
+                "Siapkan .venv proyek terlebih dulu lewat python -m venv .venv lalu jalankan ulang Pratinjau."
+                    .into(),
+            ],
+            suggested_command: Some(vec![
+                "python".into(),
+                "-m".into(),
+                "venv".into(),
+                ".venv".into(),
+            ]),
+        });
+    }
+
+    if stderr_text.contains("ensurepip is not available")
+        || stderr_text.contains("No module named pip")
+    {
+        out.push(ErrorGuidance {
+            code: "PYTHON_VENV_OR_PIP_MISSING".into(),
+            title: "Modul venv/pip belum terpasang pada Python host".into(),
+            cause: "Instalasi Python host belum menyertakan paket python3-venv atau pip.".into(),
+            steps: vec![
+                "Pada Debian/Ubuntu, pasang paket python3-venv atau python3-pip lalu jalankan ulang."
+                    .into(),
+            ],
+            suggested_command: None,
         });
     }
 
@@ -1211,5 +1932,175 @@ mod tests {
 
         let list2 = diagnose_stderr("Error: ENOENT: open 'dist/index.js'");
         assert!(list2.iter().any(|g| g.code == "NODE_DEPS_OR_BUILD_MISSING"));
+    }
+
+    #[test]
+    fn detect_rust_without_release_proposes_build_and_run_release() {
+        let tmp =
+            std::env::temp_dir().join(format!("craterun-det-rust-{}", craterun_core::new_id()));
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::write(
+            tmp.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        fs::write(tmp.join("src/main.rs"), "fn main() {}\n").unwrap();
+
+        let det = detect_project(&tmp).unwrap();
+        let cfg = det.proposed_config.expect("rust proposed config");
+        assert_eq!(
+            cfg.run.install,
+            Some(vec!["cargo".into(), "build".into(), "--release".into()])
+        );
+        assert_eq!(
+            cfg.run.command,
+            vec![
+                "cargo".to_string(),
+                "run".to_string(),
+                "--release".to_string()
+            ]
+        );
+
+        fs::create_dir_all(tmp.join("target/release")).unwrap();
+        let det_ready = detect_project(&tmp).unwrap();
+        let cfg_ready = det_ready.proposed_config.expect("rust ready config");
+        assert_eq!(cfg_ready.run.install, None);
+        assert_eq!(
+            cfg_ready.run.command,
+            vec![
+                "cargo".to_string(),
+                "run".to_string(),
+                "--release".to_string()
+            ]
+        );
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn detect_go_missing_vendor_and_cmd_entrypoint_proposes_download_or_tidy() {
+        let tmp = std::env::temp_dir().join(format!("craterun-det-go-{}", craterun_core::new_id()));
+        fs::create_dir_all(tmp.join("cmd/server")).unwrap();
+        fs::write(
+            tmp.join("go.mod"),
+            "module example.com/demo\n\ngo 1.22\n\nrequire github.com/pkg/errors v0.9.1\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("cmd/server/main.go"),
+            "package main\nfunc main() {}\n",
+        )
+        .unwrap();
+
+        let det = detect_project(&tmp).unwrap();
+        let cfg = det.proposed_config.expect("go proposed config");
+        assert_eq!(
+            cfg.run.install,
+            Some(vec!["go".into(), "mod".into(), "tidy".into()])
+        );
+        assert_eq!(
+            cfg.run.command,
+            vec![
+                "go".to_string(),
+                "run".to_string(),
+                "./cmd/server".to_string()
+            ]
+        );
+
+        fs::write(tmp.join("go.sum"), "").unwrap();
+        let det2 = detect_project(&tmp).unwrap();
+        let cfg2 = det2.proposed_config.expect("go config with sum");
+        assert_eq!(
+            cfg2.run.install,
+            Some(vec!["go".into(), "mod".into(), "download".into()])
+        );
+
+        fs::create_dir_all(tmp.join("vendor")).unwrap();
+        let det3 = detect_project(&tmp).unwrap();
+        let cfg3 = det3.proposed_config.expect("go config with vendor");
+        assert_eq!(cfg3.run.install, None);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn detect_python_requirements_auto_detects_entrypoint_and_venv_plan() {
+        let tmp = std::env::temp_dir().join(format!("craterun-det-py-{}", craterun_core::new_id()));
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(tmp.join("requirements.txt"), "flask==3.0\n").unwrap();
+        fs::write(tmp.join("app.py"), "print('ok')\n").unwrap();
+
+        let det = detect_project(&tmp).unwrap();
+        let cfg = det.proposed_config.expect("python proposed config");
+        assert_eq!(
+            cfg.run.install,
+            Some(vec![
+                "python".into(),
+                "-m".into(),
+                "pip".into(),
+                "install".into(),
+                "-r".into(),
+                "requirements.txt".into()
+            ])
+        );
+        assert_eq!(
+            cfg.run.command,
+            vec!["python".to_string(), "app.py".to_string()]
+        );
+
+        let plan = plan_preflight_steps(&tmp, &cfg, true, false);
+        assert_eq!(plan.pre_install_steps.len(), 1);
+        assert_eq!(
+            plan.pre_install_steps[0].command,
+            vec!["python", "-m", "venv", ".venv"]
+        );
+        assert_eq!(
+            plan.install_step.as_ref().unwrap().command,
+            vec![
+                ".venv/bin/python",
+                "-m",
+                "pip",
+                "install",
+                "-r",
+                "requirements.txt"
+            ]
+        );
+        assert_eq!(plan.run_command, vec![".venv/bin/python", "app.py"]);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn plan_node_adds_build_step_when_dist_missing_and_start_uses_dist() {
+        let tmp =
+            std::env::temp_dir().join(format!("craterun-det-dist-{}", craterun_core::new_id()));
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(
+            tmp.join("package.json"),
+            r#"{"scripts":{"build":"tsc","start":"node dist/index.js"}}"#,
+        )
+        .unwrap();
+
+        let det = detect_project(&tmp).unwrap();
+        let cfg = det.proposed_config.expect("node config");
+        let plan = plan_preflight_steps(&tmp, &cfg, false, false);
+        assert_eq!(
+            plan.install_step.as_ref().unwrap().command,
+            vec!["npm", "install"]
+        );
+        assert_eq!(plan.build_steps.len(), 1);
+        assert_eq!(plan.build_steps[0].phase, RunPhase::Build);
+        assert_eq!(plan.build_steps[0].command, vec!["npm", "run", "build"]);
+        assert_eq!(plan.run_command, vec!["npm", "start"]);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn error_diagnoser_handles_rust_go_and_python_errors() {
+        let r = diagnose_stderr("error: `cargo run` could not determine which binary to run");
+        assert!(r.iter().any(|g| g.code == "RUST_MULTIPLE_BINS"));
+
+        let g = diagnose_stderr("missing go.sum entry for module github.com/pkg/errors");
+        assert!(g.iter().any(|g| g.code == "GO_MISSING_GOSUM"));
+
+        let p = diagnose_stderr("ModuleNotFoundError: No module named 'flask'");
+        assert!(p.iter().any(|g| g.code == "PYTHON_MISSING_MODULE"));
     }
 }

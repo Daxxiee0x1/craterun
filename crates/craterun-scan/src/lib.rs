@@ -21,6 +21,9 @@ const TYPOSQUATS: &[&str] = &["lodahs", "reqeusts", "axois", "expresss", "crosse
 pub fn scan_project(root: &Path) -> Result<ScanReport, CrateRunError> {
     let mut findings = Vec::new();
     inspect_node_structure(root, &mut findings);
+    inspect_rust_structure(root, &mut findings);
+    inspect_go_structure(root, &mut findings);
+    inspect_python_structure(root, &mut findings);
     scan_dir(root, "", 0, &mut findings)?;
     Ok(ScanReport {
         disclaimer: SCAN_DISCLAIMER_ID.to_string(),
@@ -53,6 +56,89 @@ fn inspect_node_structure(root: &Path, findings: &mut Vec<ScanFinding>) {
     }
 }
 
+fn inspect_rust_structure(root: &Path, findings: &mut Vec<ScanFinding>) {
+    if !root.join("Cargo.toml").is_file() {
+        return;
+    }
+    if !root.join("target").join("release").is_dir() {
+        findings.push(ScanFinding {
+            rule_id: "rust-project-structure".into(),
+            severity: FindingSeverity::Info,
+            file_path: Some("Cargo.toml".into()),
+            line: None,
+            message: "Direktori target/release belum ada. CrateRun akan menjalankan cargo build --release sebelum menjalankan proyek Rust.".into(),
+        });
+    }
+}
+
+fn inspect_go_structure(root: &Path, findings: &mut Vec<ScanFinding>) {
+    let gomod = root.join("go.mod");
+    if !gomod.is_file() {
+        return;
+    }
+    let has_vendor = root.join("vendor").is_dir();
+    let has_output =
+        root.join("bin").is_dir() || root.join("dist").is_dir() || root.join("build").is_dir();
+    let has_requires = std::fs::read_to_string(&gomod).ok().is_some_and(|raw| {
+        raw.lines().any(|line| {
+            let trimmed = line.trim();
+            trimmed.starts_with("require ")
+                || trimmed == "require ("
+                || trimmed.starts_with("require(")
+        })
+    });
+    let missing_go_sum = has_requires && !root.join("go.sum").is_file();
+
+    let mut missing = Vec::new();
+    if !has_vendor && !has_output {
+        missing.push("vendor/bin");
+    }
+    if missing_go_sum {
+        missing.push("go.sum");
+    }
+    if !missing.is_empty() {
+        let cmd = if missing_go_sum {
+            "go mod tidy"
+        } else {
+            "go mod download"
+        };
+        findings.push(ScanFinding {
+            rule_id: "go-project-structure".into(),
+            severity: FindingSeverity::Info,
+            file_path: Some("go.mod".into()),
+            line: None,
+            message: format!(
+                "Komponen {} belum ada. CrateRun akan menjalankan {cmd} sebelum menjalankan proyek Go.",
+                missing.join(" dan ")
+            ),
+        });
+    }
+}
+
+fn inspect_python_structure(root: &Path, findings: &mut Vec<ScanFinding>) {
+    let has_reqs = root.join("requirements.txt").is_file();
+    let has_pyproj = root.join("pyproject.toml").is_file();
+    if !has_reqs && !has_pyproj {
+        return;
+    }
+    if !root.join(".venv").is_dir() && !root.join("venv").is_dir() {
+        let manifest = if has_reqs {
+            "requirements.txt"
+        } else {
+            "pyproject.toml"
+        };
+        findings.push(ScanFinding {
+            rule_id: "python-project-structure".into(),
+            severity: FindingSeverity::Info,
+            file_path: Some(manifest.into()),
+            line: None,
+            message: format!(
+                "Direktori .venv belum ada. CrateRun akan menyiapkan virtual environment dan memasang dependensi dari {manifest} sebelum menjalankan proyek Python."
+            ),
+        });
+    }
+}
+
 fn scan_dir(
     root: &Path,
     rel: &str,
@@ -66,7 +152,7 @@ fn scan_dir(
     for entry in entries {
         if matches!(
             entry.name.as_str(),
-            ".git" | "node_modules" | "target" | ".venv" | "dist"
+            ".git" | "node_modules" | "target" | ".venv" | "venv" | "dist" | "vendor"
         ) {
             continue;
         }
@@ -201,5 +287,66 @@ mod tests {
             .any(|f| f.rule_id == "node-project-structure");
         assert!(!still_missing);
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn reports_missing_structure_for_rust_go_and_python_projects() {
+        let tmp_rust =
+            std::env::temp_dir().join(format!("craterun-scan-rust-{}", craterun_core::new_id()));
+        fs::create_dir_all(&tmp_rust).unwrap();
+        fs::write(tmp_rust.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+        let r1 = scan_project(&tmp_rust).unwrap();
+        assert!(r1
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "rust-project-structure"));
+        fs::create_dir_all(tmp_rust.join("target/release")).unwrap();
+        let r2 = scan_project(&tmp_rust).unwrap();
+        assert!(!r2
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "rust-project-structure"));
+        let _ = fs::remove_dir_all(&tmp_rust);
+
+        let tmp_go =
+            std::env::temp_dir().join(format!("craterun-scan-go-{}", craterun_core::new_id()));
+        fs::create_dir_all(&tmp_go).unwrap();
+        fs::write(
+            tmp_go.join("go.mod"),
+            "module example.com/demo\ngo 1.22\nrequire github.com/pkg/errors v0.9.1\n",
+        )
+        .unwrap();
+        let g1 = scan_project(&tmp_go).unwrap();
+        let gf = g1
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "go-project-structure")
+            .expect("go structure finding");
+        assert!(gf.message.contains("go mod tidy"));
+        fs::create_dir_all(tmp_go.join("vendor")).unwrap();
+        fs::write(tmp_go.join("go.sum"), "").unwrap();
+        let g2 = scan_project(&tmp_go).unwrap();
+        assert!(!g2
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "go-project-structure"));
+        let _ = fs::remove_dir_all(&tmp_go);
+
+        let tmp_py =
+            std::env::temp_dir().join(format!("craterun-scan-py-{}", craterun_core::new_id()));
+        fs::create_dir_all(&tmp_py).unwrap();
+        fs::write(tmp_py.join("requirements.txt"), "flask==3.0\n").unwrap();
+        let p1 = scan_project(&tmp_py).unwrap();
+        assert!(p1
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "python-project-structure"));
+        fs::create_dir_all(tmp_py.join(".venv")).unwrap();
+        let p2 = scan_project(&tmp_py).unwrap();
+        assert!(!p2
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "python-project-structure"));
+        let _ = fs::remove_dir_all(&tmp_py);
     }
 }
