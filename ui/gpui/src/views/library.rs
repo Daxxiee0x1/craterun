@@ -5,7 +5,8 @@ use gpui::{Context, Div, FontWeight, div, prelude::*, px, uniform_list};
 use crate::app_state::{CrateRunApp, LibraryFilter, ProjectTab};
 use crate::assets::icon_svg;
 use crate::components::ui::{
-    isolation_badge, play_stop_button, primary_button, secondary_button, skeleton_rows, trust_badge,
+    inset_card, isolation_badge, play_stop_button, primary_button, secondary_button, skeleton_rows,
+    surface_card, trust_badge,
 };
 use crate::theme::{Palette, TypeScale};
 
@@ -206,10 +207,16 @@ pub fn render_library(
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.error)
                         .child(icon_svg("icons/blocked.svg", 20.0, pal.error))
-                        .child(tr(loc, "daemon.disconnected.title")),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(tr(loc, "daemon.disconnected.title")),
+                        ),
                 )
                 .child(
                     div()
+                        .min_w_0()
                         .text_size(px(ty.body))
                         .text_color(pal.text_primary)
                         .child(tr(loc, "daemon.disconnected.desc")),
@@ -247,12 +254,9 @@ pub fn render_library(
                 )
                 .when(app.show_error_detail && !tech_detail.is_empty(), |el| {
                     el.child(
-                        div()
+                        inset_card(pal)
                             .p_3()
-                            .rounded(px(8.0))
-                            .border_1()
-                            .border_color(pal.divider)
-                            .bg(pal.bg)
+                            .overflow_hidden()
                             .font_family("IBM Plex Mono")
                             .text_size(px(ty.meta))
                             .text_color(pal.text_secondary)
@@ -265,14 +269,8 @@ pub fn render_library(
     // State 3: Empty workspace
     if app.projects.is_empty() {
         return page.child(
-            div()
+            surface_card(pal)
                 .p_8()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(pal.divider)
-                .bg(pal.surface)
-                .flex()
-                .flex_col()
                 .items_center()
                 .gap_3()
                 .child(icon_svg("icons/folder.svg", 24.0, pal.text_muted))
@@ -285,6 +283,8 @@ pub fn render_library(
                 )
                 .child(
                     div()
+                        .max_w(px(460.0))
+                        .text_center()
                         .text_size(px(ty.body))
                         .text_color(pal.text_secondary)
                         .child(tr(loc, "library.empty.desc")),
@@ -305,16 +305,11 @@ pub fn render_library(
     // State 4: Empty search/filter match
     if filtered_len == 0 {
         return page.child(
-            div()
+            surface_card(pal)
                 .p_8()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(pal.divider)
-                .bg(pal.surface)
-                .flex()
-                .flex_col()
                 .items_center()
                 .gap_3()
+                .child(icon_svg("icons/search.svg", 24.0, pal.text_muted))
                 .child(
                     div()
                         .text_size(px(ty.subhead))
@@ -324,6 +319,8 @@ pub fn render_library(
                 )
                 .child(
                     div()
+                        .max_w(px(460.0))
+                        .text_center()
                         .text_size(px(ty.body))
                         .text_color(pal.text_secondary)
                         .child(tr(loc, "library.search_empty.desc")),
@@ -347,15 +344,9 @@ pub fn render_library(
 
     // State 5: Dense virtualized row list (supports 10,000+ rows, UX-06)
     page.child(
-        div()
+        surface_card(pal)
             .flex_1()
-            .flex()
-            .flex_col()
             .overflow_hidden()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(pal.divider)
-            .bg(pal.surface)
             .child(
                 div()
                     .px_4()
@@ -368,11 +359,36 @@ pub fn render_library(
                     .text_size(px(ty.meta))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(pal.text_muted)
-                    .child(div().flex_1().child(tr(loc, "library.col.project")))
-                    .child(div().w(px(120.0)).child(tr(loc, "library.col.runtime")))
-                    .child(div().w(px(210.0)).child(tr(loc, "library.col.trust")))
-                    .child(div().w(px(170.0)).child(tr(loc, "library.col.last_run")))
-                    .child(div().w(px(44.0)).child(tr(loc, "library.col.action"))),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(tr(loc, "library.col.project")),
+                    )
+                    .child(
+                        div()
+                            .w(px(120.0))
+                            .flex_shrink_0()
+                            .child(tr(loc, "library.col.runtime")),
+                    )
+                    .child(
+                        div()
+                            .w(px(210.0))
+                            .flex_shrink_0()
+                            .child(tr(loc, "library.col.trust")),
+                    )
+                    .child(
+                        div()
+                            .w(px(170.0))
+                            .flex_shrink_0()
+                            .child(tr(loc, "library.col.last_run")),
+                    )
+                    .child(
+                        div()
+                            .w(px(44.0))
+                            .flex_shrink_0()
+                            .child(tr(loc, "library.col.action")),
+                    ),
             )
             .child(
                 div().flex_1().overflow_hidden().child(
@@ -416,6 +432,7 @@ pub fn render_library(
                                             div()
                                                 .id(("lib-open", ix))
                                                 .flex_1()
+                                                .min_w_0()
                                                 .overflow_hidden()
                                                 .cursor_pointer()
                                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -456,38 +473,49 @@ pub fn render_library(
                                         .child(
                                             div()
                                                 .w(px(120.0))
+                                                .flex_shrink_0()
                                                 .font_family("IBM Plex Mono")
                                                 .text_size(px(ty.meta))
                                                 .text_color(pal.text_secondary)
                                                 .child(runtime_label),
                                         )
-                                        .child(div().w(px(210.0)).child(trust_badge(
-                                            project.trust_level,
-                                            project.trust_needs_reconfirm,
-                                            loc,
-                                            pal,
-                                            ty,
-                                        )))
+                                        .child(div().w(px(210.0)).flex_shrink_0().child(
+                                            trust_badge(
+                                                project.trust_level,
+                                                project.trust_needs_reconfirm,
+                                                loc,
+                                                pal,
+                                                ty,
+                                            ),
+                                        ))
                                         .child(
                                             div()
                                                 .w(px(170.0))
+                                                .flex_shrink_0()
                                                 .font_family("IBM Plex Mono")
                                                 .text_size(px(ty.meta))
                                                 .text_color(pal.text_secondary)
                                                 .child(last_run),
                                         )
-                                        .child(div().w(px(44.0)).flex().justify_end().child(
-                                            play_stop_button(
-                                                ("lib-play", ix),
-                                                is_running,
-                                                is_blocked,
-                                                32.0,
-                                                pal,
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.trigger_project_play_stop(&proj_play, cx);
-                                                }),
-                                            ),
-                                        )),
+                                        .child(
+                                            div()
+                                                .w(px(44.0))
+                                                .flex_shrink_0()
+                                                .flex()
+                                                .justify_end()
+                                                .child(play_stop_button(
+                                                    ("lib-play", ix),
+                                                    is_running,
+                                                    is_blocked,
+                                                    32.0,
+                                                    pal,
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        this.trigger_project_play_stop(
+                                                            &proj_play, cx,
+                                                        );
+                                                    }),
+                                                )),
+                                        ),
                                 );
                             }
                             rows

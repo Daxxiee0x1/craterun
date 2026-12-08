@@ -1,12 +1,14 @@
 use craterun_core::{DefaultMode, Locale, LogStream, TrustLevel};
 use craterun_i18n::tr;
-use gpui::{AnyElement, Context, Div, FontWeight, SharedString, div, prelude::*, px, uniform_list};
+use gpui::{
+    AnyElement, Context, Div, FontWeight, SharedString, Stateful, div, prelude::*, px, uniform_list,
+};
 
 use crate::app_state::{ConfirmAction, CrateRunApp, LogFilter, ModalKind, ProjectTab, Screen};
 use crate::assets::icon_svg;
 use crate::components::ui::{
-    danger_button, isolation_badge, play_stop_button, primary_button, secondary_button,
-    skeleton_rows, trust_badge,
+    compact_icon_button, danger_button, inset_card, isolation_badge, play_stop_button,
+    primary_button, secondary_button, skeleton_rows, surface_card, trust_badge,
 };
 use crate::syntax::{SyntaxLang, detect_language, render_highlighted_line};
 use crate::theme::{Palette, TypeScale};
@@ -331,16 +333,11 @@ fn render_terminal_tab(
         .map(|r| r.log_path.clone())
         .unwrap_or_else(|| "-".to_string());
 
-    let console_panel = div()
+    let console_panel = surface_card(pal)
         .flex_1()
+        .min_w_0()
         .h_full()
-        .flex()
-        .flex_col()
         .overflow_hidden()
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(pal.divider)
-        .bg(pal.surface)
         // Console toolbar (Screen #6)
         .child(
             div()
@@ -527,29 +524,54 @@ fn render_terminal_tab(
         // Daemon stderr diagnosis guidance (if present)
         .when(!app.log_guidance.is_empty(), |el| {
             let g = &app.log_guidance[0];
-            el.child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(pal.sandbox_border)
-                    .bg(pal.sandbox_bg)
-                    .text_size(px(ty.meta))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(pal.sandbox)
-                            .child(format!(
-                                "{}: {}",
-                                tr(loc, "console.guidance_title"),
-                                g.title
-                            )),
-                    )
-                    .child(div().text_color(pal.text_primary).child(g.cause.clone())),
-            )
+            let mut box_el = div()
+                .px_3()
+                .py_2()
+                .border_b_1()
+                .border_color(pal.sandbox_border)
+                .bg(pal.sandbox_bg)
+                .text_size(px(ty.meta))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .min_w_0()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.sandbox)
+                        .child(format!(
+                            "{}: {}",
+                            tr(loc, "console.guidance_title"),
+                            g.title
+                        )),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_color(pal.text_primary)
+                        .child(g.cause.clone()),
+                );
+            for step in &g.steps {
+                box_el = box_el.child(
+                    div()
+                        .min_w_0()
+                        .text_color(pal.text_secondary)
+                        .child(format!("- {step}")),
+                );
+            }
+            if let Some(cmd) = &g.suggested_command {
+                box_el = box_el.child(
+                    inset_card(pal)
+                        .mt_1()
+                        .px_2()
+                        .py_1()
+                        .font_family("IBM Plex Mono")
+                        .text_size(px(ty.meta))
+                        .text_color(pal.text_primary)
+                        .child(format!("$ {}", cmd.join(" "))),
+                );
+            }
+            el.child(box_el)
         })
         // Virtualized plain-text log output (never HTML, ADR-004)
         .child(
@@ -660,7 +682,7 @@ fn render_right_inspector(
     iso_mode: DefaultMode,
     pal: Palette,
     ty: TypeScale,
-) -> Div {
+) -> Stateful<Div> {
     let loc = app.locale;
     let sb_mech = match iso_mode {
         DefaultMode::Sandbox => app
@@ -710,6 +732,10 @@ fn render_right_inspector(
         .and_then(|c| c.config.as_ref())
         .map(|rc| format!("$ {}", rc.run.command.join(" ")))
         .unwrap_or_else(|| "-".to_string());
+    let install_text = cfg
+        .and_then(|c| c.config.as_ref())
+        .and_then(|rc| rc.run.install.as_ref())
+        .map(|argv| format!("$ {}", argv.join(" ")));
     let workdir_text = cfg
         .and_then(|c| c.config.as_ref())
         .map(|rc| rc.run.workdir.clone())
@@ -722,9 +748,17 @@ fn render_right_inspector(
             .justify_between()
             .gap_2()
             .text_size(px(ty.meta))
-            .child(div().text_color(pal.text_muted).child(tr(loc, k)))
             .child(
                 div()
+                    .flex_shrink_0()
+                    .text_color(pal.text_muted)
+                    .child(tr(loc, k)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_right()
                     .font_family("IBM Plex Mono")
                     .text_color(pal.text_primary)
                     .child(v),
@@ -732,20 +766,17 @@ fn render_right_inspector(
     };
 
     div()
+        .id("inspector-scroll")
         .w(px(320.0))
         .flex_shrink_0()
+        .h_full()
+        .overflow_y_scroll()
         .flex()
         .flex_col()
         .gap_4()
         .child(
-            div()
+            surface_card(pal)
                 .p_4()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(pal.divider)
-                .bg(pal.surface)
-                .flex()
-                .flex_col()
                 .gap_3()
                 .child(
                     div()
@@ -773,14 +804,8 @@ fn render_right_inspector(
                 ),
         )
         .child(
-            div()
+            surface_card(pal)
                 .p_4()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(pal.divider)
-                .bg(pal.surface)
-                .flex()
-                .flex_col()
                 .gap_3()
                 .child(
                     div()
@@ -791,17 +816,49 @@ fn render_right_inspector(
                 )
                 .child(kv_row("panel.runtime", rt_text))
                 .child(kv_row("panel.workdir", workdir_text))
+                .when_some(install_text, |el, ins| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(ty.meta))
+                                    .text_color(pal.text_muted)
+                                    .child(tr(loc, "panel.install")),
+                            )
+                            .child(
+                                inset_card(pal)
+                                    .p_2()
+                                    .overflow_hidden()
+                                    .font_family("IBM Plex Mono")
+                                    .text_size(px(ty.meta))
+                                    .text_color(pal.text_primary)
+                                    .child(ins),
+                            ),
+                    )
+                })
                 .child(
                     div()
-                        .p_2()
-                        .rounded(px(4.0))
-                        .border_1()
-                        .border_color(pal.divider)
-                        .bg(pal.bg)
-                        .font_family("IBM Plex Mono")
-                        .text_size(px(ty.meta))
-                        .text_color(pal.text_primary)
-                        .child(cmd_text),
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(ty.meta))
+                                .text_color(pal.text_muted)
+                                .child(tr(loc, "panel.command")),
+                        )
+                        .child(
+                            inset_card(pal)
+                                .p_2()
+                                .overflow_hidden()
+                                .font_family("IBM Plex Mono")
+                                .text_size(px(ty.meta))
+                                .text_color(pal.text_primary)
+                                .child(cmd_text),
+                        ),
                 ),
         )
 }
@@ -814,12 +871,19 @@ fn render_files_tab(
 ) -> Div {
     let loc = app.locale;
     let pid = app.active_project_id.clone().unwrap_or_default();
+    let project_trust = app
+        .workspace
+        .as_ref()
+        .map(|w| w.project.trust_level)
+        .unwrap_or(TrustLevel::Untrusted);
+    let project_blocked = project_trust == TrustLevel::Blocked;
     let git_changes_count = app
         .workspace
         .as_ref()
         .and_then(|w| w.git.as_ref())
         .map(|g| g.changes.len())
         .unwrap_or(0);
+    let preflight_notices = collect_root_preflight_notices(app);
 
     // Left sidebar: File tree + search + create file/folder
     let mut tree_list = div()
@@ -863,112 +927,133 @@ fn render_files_tab(
             .as_ref()
             .is_some_and(|f| f.path == entry.path);
         let target_path = entry.path.clone();
-        tree_list = tree_list.child(
-            div()
-                .id(("fs-entry", ix))
-                .min_h(px(32.0))
-                .px_2()
-                .rounded(px(6.0))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .cursor_pointer()
-                .bg(if selected {
-                    pal.surface_hover
+        let mut row = div()
+            .id(("fs-entry", ix))
+            .min_h(px(32.0))
+            .px_2()
+            .rounded(px(6.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .cursor_pointer()
+            .bg(if selected {
+                pal.surface_hover
+            } else {
+                pal.surface
+            })
+            .hover(move |s| s.bg(pal.surface_hover))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if is_dir {
+                    this.navigate_fs_dir(target_path.clone(), cx);
                 } else {
-                    pal.surface
-                })
-                .hover(move |s| s.bg(pal.surface_hover))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if is_dir {
-                        this.navigate_fs_dir(target_path.clone(), cx);
+                    this.open_fs_file(target_path.clone(), cx);
+                }
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .font_family("IBM Plex Mono")
+                    .text_size(px(ty.meta))
+                    .text_color(if selected {
+                        pal.text_primary
                     } else {
-                        this.open_fs_file(target_path.clone(), cx);
-                    }
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .font_family("IBM Plex Mono")
-                        .text_size(px(ty.meta))
-                        .text_color(if selected {
-                            pal.text_primary
+                        pal.text_secondary
+                    })
+                    .child(icon_svg(
+                        if is_dir {
+                            "icons/folder.svg"
                         } else {
-                            pal.text_secondary
-                        })
-                        .child(icon_svg(
-                            if is_dir {
-                                "icons/folder.svg"
-                            } else {
-                                "icons/file-code.svg"
-                            },
-                            14.0,
-                            if is_dir { pal.sandbox } else { pal.text_muted },
-                        ))
-                        .child(entry.name.clone()),
-                )
-                .when(entry.affects_execution, |el| {
-                    el.child(
+                            "icons/file-code.svg"
+                        },
+                        14.0,
+                        if is_dir { pal.sandbox } else { pal.text_muted },
+                    ))
+                    .child(
                         div()
-                            .text_size(px(ty.meta))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(pal.warning)
-                            .child("!"),
-                    )
-                }),
-        );
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(entry.name.clone()),
+                    ),
+            )
+            .when(entry.affects_execution, |el| {
+                el.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(ty.meta))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(pal.warning)
+                        .child("!"),
+                )
+            });
+        if selected {
+            row = row.border_l_2().border_color(pal.sandbox);
+        }
+        tree_list = tree_list.child(row);
     }
 
-    let left_pane = div()
-        .w(px(280.0))
+    let current_dir_label = if app.fs_current_dir.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{}", app.fs_current_dir)
+    };
+    let pid_node = pid.clone();
+    let mode_node = if project_trust == TrustLevel::Trusted {
+        "host".to_string()
+    } else {
+        "sandbox".to_string()
+    };
+
+    let left_pane = surface_card(pal)
+        .w(px(304.0))
         .flex_shrink_0()
         .h_full()
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(pal.divider)
-        .bg(pal.surface)
         .p_3()
-        .flex()
-        .flex_col()
         .gap_3()
         .child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap_2()
                 .text_size(px(ty.meta))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(pal.text_muted)
-                .child(tr(loc, "files.tree_title"))
-                .child(if app.fs_current_dir.is_empty() {
-                    "/".to_string()
-                } else {
-                    app.fs_current_dir.clone()
-                }),
+                .child(div().flex_shrink_0().child(tr(loc, "files.tree_title")))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .font_family("IBM Plex Mono")
+                        .text_color(pal.text_secondary)
+                        .child(current_dir_label.clone()),
+                ),
         )
-        .child(div().w_full().child(app.fs_search_input.clone()))
+        .child(app.fs_search_input.clone())
         .when(!app.fs_search_results.is_empty(), |el| {
-            let mut res_box = div()
+            let mut res_box = inset_card(pal)
                 .max_h(px(120.0))
                 .id("fs-search-res")
                 .overflow_y_scroll()
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(pal.divider)
-                .bg(pal.bg)
-                .p_2()
-                .flex()
-                .flex_col()
+                .p_1()
                 .gap_1();
             for (idx, m) in app.fs_search_results.iter().take(20).enumerate() {
                 let mp = m.path.clone();
                 res_box = res_box.child(
                     div()
                         .id(("fs-match", idx))
+                        .px_2()
+                        .py_1()
+                        .rounded(px(4.0))
+                        .min_w_0()
+                        .overflow_hidden()
                         .cursor_pointer()
+                        .hover(move |s| s.bg(pal.surface_hover))
                         .font_family("IBM Plex Mono")
                         .text_size(px(ty.meta))
                         .text_color(pal.sandbox)
@@ -980,43 +1065,133 @@ fn render_files_tab(
             }
             el.child(res_box)
         })
+        .when(!preflight_notices.is_empty(), |mut el| {
+            for (idx, notice) in preflight_notices.iter().enumerate() {
+                let missing_str = notice.missing.join(", ");
+                let pid_btn = pid_node.clone();
+                let mode_btn = mode_node.clone();
+                el = el.child(
+                    div()
+                        .p_3()
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(pal.warning_border)
+                        .bg(pal.warning_bg)
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_start()
+                                .gap_2()
+                                .child(div().flex_shrink_0().pt(px(2.0)).child(icon_svg(
+                                    "icons/untrusted.svg",
+                                    15.0,
+                                    pal.warning,
+                                )))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_size(px(ty.meta))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(pal.warning)
+                                                .child(tr(loc, notice.title_key)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(ty.meta))
+                                                .text_color(pal.warning)
+                                                .child(format!(
+                                                    "{} {missing_str}. {}",
+                                                    tr(loc, "files.preflight_missing_desc"),
+                                                    tr(loc, notice.hint_key)
+                                                )),
+                                        ),
+                                ),
+                        )
+                        .when(!project_blocked, |card| {
+                            card.child(secondary_button(
+                                ("fs-preflight-preview-btn", idx),
+                                tr(loc, "project.preview_run"),
+                                false,
+                                true,
+                                pal,
+                                ty,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.open_run_preview(pid_btn.clone(), mode_btn.clone(), cx);
+                                }),
+                            ))
+                        }),
+                );
+            }
+            el
+        })
         .child(tree_list)
-        // Create new file / folder controls (FR-41)
+        // Create new file / folder card (FR-41)
         .child(
-            div()
-                .pt_2()
-                .border_t_1()
-                .border_color(pal.divider)
-                .flex()
-                .flex_col()
+            inset_card(pal)
+                .p_3()
                 .gap_2()
-                .child(div().w_full().child(app.fs_new_entry_input.clone()))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(ty.meta))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.text_primary)
+                                .child(tr(loc, "files.new_entry_title")),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .font_family("IBM Plex Mono")
+                                .text_size(px(ty.meta))
+                                .text_color(pal.text_muted)
+                                .child(current_dir_label),
+                        ),
+                )
+                .child(app.fs_new_entry_input.clone())
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(secondary_button(
-                            "fs-new-file",
-                            tr(loc, "files.new_file_btn"),
-                            false,
-                            true,
-                            pal,
-                            ty,
-                            cx.listener(|this, _, _, cx| {
-                                this.create_new_fs_entry("file", cx);
-                            }),
+                        .child(div().flex_1().min_w_0().flex().flex_col().child(
+                            compact_icon_button(
+                                "fs-new-file",
+                                "icons/file-code.svg",
+                                tr(loc, "files.new_file_btn"),
+                                pal,
+                                ty,
+                                cx.listener(|this, _, _, cx| {
+                                    this.create_new_fs_entry("file", cx);
+                                }),
+                            ),
                         ))
-                        .child(secondary_button(
-                            "fs-new-dir",
-                            tr(loc, "files.new_dir_btn"),
-                            false,
-                            true,
-                            pal,
-                            ty,
-                            cx.listener(|this, _, _, cx| {
-                                this.create_new_fs_entry("dir", cx);
-                            }),
+                        .child(div().flex_1().min_w_0().flex().flex_col().child(
+                            compact_icon_button(
+                                "fs-new-dir",
+                                "icons/folder.svg",
+                                tr(loc, "files.new_dir_btn"),
+                                pal,
+                                ty,
+                                cx.listener(|this, _, _, cx| {
+                                    this.create_new_fs_entry("dir", cx);
+                                }),
+                            ),
                         )),
                 ),
         );
@@ -1034,15 +1209,10 @@ fn render_files_tab(
         let del_path = file_path.clone();
         let del_pid = pid.clone();
 
-        div()
+        surface_card(pal)
             .flex_1()
+            .min_w_0()
             .h_full()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(pal.divider)
-            .bg(pal.surface)
-            .flex()
-            .flex_col()
             .overflow_hidden()
             // File header bar
             .child(
@@ -1420,19 +1590,30 @@ fn render_files_tab(
                     }),
             )
     } else {
-        div()
+        surface_card(pal)
             .flex_1()
+            .min_w_0()
             .h_full()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(pal.divider)
-            .bg(pal.surface)
-            .flex()
             .items_center()
             .justify_center()
-            .text_size(px(ty.body))
-            .text_color(pal.text_muted)
-            .child(tr(loc, "files.empty_selection"))
+            .gap_2()
+            .p_6()
+            .child(icon_svg("icons/file-code.svg", 24.0, pal.text_muted))
+            .child(
+                div()
+                    .text_size(px(ty.subhead))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.text_primary)
+                    .child(tr(loc, "files.empty_selection_title")),
+            )
+            .child(
+                div()
+                    .max_w(px(360.0))
+                    .text_center()
+                    .text_size(px(ty.body))
+                    .text_color(pal.text_secondary)
+                    .child(tr(loc, "files.empty_selection")),
+            )
     };
 
     div()
@@ -1452,15 +1633,9 @@ fn render_config_tab(
     let loc = app.locale;
     let line_count = app.config_lines.len();
 
-    div()
+    surface_card(pal)
         .size_full()
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(pal.divider)
-        .bg(pal.surface)
         .p_5()
-        .flex()
-        .flex_col()
         .gap_4()
         .child(
             div()
@@ -1534,70 +1709,62 @@ fn render_config_tab(
         )
         .child({
             let cfg_row_h = (ty.line_height + 6.0).max(28.0);
-            div()
-                .flex_1()
-                .overflow_hidden()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(pal.divider)
-                .bg(pal.bg)
-                .child(
-                    uniform_list(
-                        "config-toml-lines",
-                        line_count,
-                        cx.processor(move |this, range: std::ops::Range<usize>, _w, cx| {
-                            let mut out = Vec::with_capacity(range.len());
-                            for ix in range {
-                                let text = this.config_lines.get(ix).cloned().unwrap_or_default();
-                                let active = ix == this.config_selected_line;
-                                let mut row = div()
-                                    .id(("cfgline", ix))
-                                    .w_full()
-                                    .h(px(cfg_row_h))
-                                    .px_3()
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .font_family("IBM Plex Mono")
-                                    .text_size(px(ty.meta))
-                                    .bg(if active { pal.surface_hover } else { pal.bg })
-                                    .hover(move |s| s.bg(pal.surface_hover))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.select_config_line_focus(ix, window, cx);
-                                    }))
-                                    .child(
-                                        div()
-                                            .w(px(36.0))
-                                            .flex_shrink_0()
-                                            .text_color(if active {
-                                                pal.sandbox
-                                            } else {
-                                                pal.text_muted
-                                            })
-                                            .child(format!("{:>3}", ix + 1)),
-                                    );
-                                if active {
-                                    row = row.child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(this.config_line_input.clone()),
-                                    );
-                                } else {
-                                    row = row.child(
-                                        div().flex_1().min_w_0().overflow_hidden().child(
-                                            render_highlighted_line(SyntaxLang::Toml, &text, pal),
-                                        ),
-                                    );
-                                }
-                                out.push(row);
+            inset_card(pal).flex_1().overflow_hidden().child(
+                uniform_list(
+                    "config-toml-lines",
+                    line_count,
+                    cx.processor(move |this, range: std::ops::Range<usize>, _w, cx| {
+                        let mut out = Vec::with_capacity(range.len());
+                        for ix in range {
+                            let text = this.config_lines.get(ix).cloned().unwrap_or_default();
+                            let active = ix == this.config_selected_line;
+                            let mut row = div()
+                                .id(("cfgline", ix))
+                                .w_full()
+                                .h(px(cfg_row_h))
+                                .px_3()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .font_family("IBM Plex Mono")
+                                .text_size(px(ty.meta))
+                                .bg(if active { pal.surface_hover } else { pal.bg })
+                                .hover(move |s| s.bg(pal.surface_hover))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.select_config_line_focus(ix, window, cx);
+                                }))
+                                .child(
+                                    div()
+                                        .w(px(36.0))
+                                        .flex_shrink_0()
+                                        .text_color(if active {
+                                            pal.sandbox
+                                        } else {
+                                            pal.text_muted
+                                        })
+                                        .child(format!("{:>3}", ix + 1)),
+                                );
+                            if active {
+                                row = row.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(this.config_line_input.clone()),
+                                );
+                            } else {
+                                row =
+                                    row.child(div().flex_1().min_w_0().overflow_hidden().child(
+                                        render_highlighted_line(SyntaxLang::Toml, &text, pal),
+                                    ));
                             }
-                            out
-                        }),
-                    )
-                    .size_full(),
+                            out.push(row);
+                        }
+                        out
+                    }),
                 )
+                .size_full(),
+            )
         })
         .when_some(app.config_validation.as_ref(), |el, val| {
             if val.valid {
@@ -1605,7 +1772,7 @@ fn render_config_tab(
                     div()
                         .px_3()
                         .py_2()
-                        .rounded(px(8.0))
+                        .rounded(px(6.0))
                         .border_1()
                         .border_color(pal.trusted_border)
                         .bg(pal.trusted_bg)
@@ -1615,12 +1782,12 @@ fn render_config_tab(
                         .items_center()
                         .gap_2()
                         .child(icon_svg("icons/check.svg", 16.0, pal.trusted))
-                        .child(tr(loc, "config.valid")),
+                        .child(div().flex_1().min_w_0().child(tr(loc, "config.valid"))),
                 )
             } else {
                 let mut box_el = div()
                     .p_3()
-                    .rounded(px(8.0))
+                    .rounded(px(6.0))
                     .border_1()
                     .border_color(pal.error_border)
                     .bg(pal.error_bg)
@@ -1635,7 +1802,11 @@ fn render_config_tab(
                             .child(tr(loc, "config.invalid_prefix")),
                     );
                 for e in &val.errors {
-                    box_el = box_el.child(format!("[{}] {}: {}", e.code, e.path, e.message));
+                    box_el = box_el.child(
+                        div()
+                            .min_w_0()
+                            .child(format!("[{}] {}: {}", e.code, e.path, e.message)),
+                    );
                 }
                 el.child(box_el)
             }
@@ -1655,15 +1826,17 @@ fn render_secrets_tab(
         .map(|w| w.secrets.clone())
         .unwrap_or_default();
 
-    let mut list = div().flex().flex_col().gap_2();
+    let mut list = div()
+        .id("secrets-list-scroll")
+        .flex_1()
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap_2();
     if names.is_empty() {
         list = list.child(
-            div()
+            inset_card(pal)
                 .p_4()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(pal.divider)
-                .bg(pal.bg)
                 .text_size(px(ty.body))
                 .text_color(pal.text_muted)
                 .child(tr(loc, "secrets.empty")),
@@ -1674,15 +1847,19 @@ fn render_secrets_tab(
                 div()
                     .px_3()
                     .py_2()
-                    .rounded(px(8.0))
+                    .rounded(px(6.0))
                     .border_1()
                     .border_color(pal.divider)
                     .bg(pal.bg)
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap_3()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
                             .font_family("IBM Plex Mono")
                             .text_size(px(ty.body))
                             .text_color(pal.text_primary)
@@ -1690,6 +1867,7 @@ fn render_secrets_tab(
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .font_family("IBM Plex Mono")
                             .text_size(px(ty.meta))
                             .text_color(pal.text_muted)
@@ -1699,15 +1877,9 @@ fn render_secrets_tab(
         }
     }
 
-    div()
+    surface_card(pal)
         .size_full()
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(pal.divider)
-        .bg(pal.surface)
         .p_5()
-        .flex()
-        .flex_col()
         .gap_4()
         .child(
             div()
@@ -1810,14 +1982,8 @@ fn render_docs_tab(
                 ),
         )
         .child(
-            div()
+            inset_card(pal)
                 .p_4()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(pal.divider)
-                .bg(pal.bg)
-                .flex()
-                .flex_col()
                 .gap_2()
                 .child(
                     div()
@@ -1828,18 +1994,21 @@ fn render_docs_tab(
                 )
                 .child(
                     div()
+                        .min_w_0()
                         .text_size(px(ty.meta))
                         .text_color(pal.trusted)
                         .child(format!("{}: {trusted_desc}", tr(loc, "trust.trusted"))),
                 )
                 .child(
                     div()
+                        .min_w_0()
                         .text_size(px(ty.meta))
                         .text_color(pal.warning)
                         .child(format!("{}: {untrusted_desc}", tr(loc, "trust.untrusted"))),
                 )
                 .child(
                     div()
+                        .min_w_0()
                         .text_size(px(ty.meta))
                         .text_color(pal.sandbox)
                         .child(format!(
@@ -1850,14 +2019,8 @@ fn render_docs_tab(
                 ),
         )
         .child(
-            div()
+            inset_card(pal)
                 .p_4()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(pal.divider)
-                .bg(pal.bg)
-                .flex()
-                .flex_col()
                 .gap_2()
                 .child(
                     div()
@@ -1868,6 +2031,7 @@ fn render_docs_tab(
                 )
                 .child(
                     div()
+                        .min_w_0()
                         .font_family("IBM Plex Mono")
                         .text_size(px(ty.meta))
                         .text_color(pal.text_secondary)
@@ -1877,7 +2041,7 @@ fn render_docs_tab(
         .child(
             div()
                 .p_4()
-                .rounded(px(8.0))
+                .rounded(px(6.0))
                 .border_1()
                 .border_color(pal.divider)
                 .bg(pal.bg)
@@ -1919,4 +2083,102 @@ fn short_ts(ts: &str) -> String {
     } else {
         ts.chars().take(8).collect()
     }
+}
+
+struct RootPreflightNotice {
+    title_key: &'static str,
+    hint_key: &'static str,
+    missing: Vec<&'static str>,
+}
+
+fn collect_root_preflight_notices(app: &CrateRunApp) -> Vec<RootPreflightNotice> {
+    if !app.fs_current_dir.is_empty() {
+        return Vec::new();
+    }
+    let has_file = |name: &str| {
+        app.fs_entries
+            .iter()
+            .any(|e| e.kind == "file" && e.name == name)
+    };
+    let has_dir = |name: &str| {
+        app.fs_entries
+            .iter()
+            .any(|e| e.kind == "dir" && e.name == name)
+    };
+
+    let mut notices = Vec::new();
+
+    if has_file("package.json") {
+        let mut missing = Vec::new();
+        if !has_dir("node_modules") {
+            missing.push("node_modules");
+        }
+        if !has_dir("dist") {
+            missing.push("dist");
+        }
+        if !missing.is_empty() {
+            notices.push(RootPreflightNotice {
+                title_key: "files.node_preflight_title",
+                hint_key: "files.node_preflight_hint",
+                missing,
+            });
+        }
+    }
+
+    if has_file("Cargo.toml") {
+        let install_is_cargo_build = app
+            .workspace
+            .as_ref()
+            .and_then(|w| w.config.as_ref())
+            .and_then(|c| c.config.as_ref())
+            .and_then(|rc| rc.run.install.as_deref())
+            .is_some_and(|args| args.len() >= 2 && args[0] == "cargo" && args[1] == "build");
+        if !has_dir("target") || install_is_cargo_build {
+            notices.push(RootPreflightNotice {
+                title_key: "files.rust_preflight_title",
+                hint_key: "files.rust_preflight_hint",
+                missing: vec!["target/release"],
+            });
+        }
+    }
+
+    if has_file("go.mod") {
+        let has_output = has_dir("bin") || has_dir("dist") || has_dir("build");
+        let install_is_go_tidy = app
+            .workspace
+            .as_ref()
+            .and_then(|w| w.config.as_ref())
+            .and_then(|c| c.config.as_ref())
+            .and_then(|rc| rc.run.install.as_deref())
+            .is_some_and(|args| {
+                args.len() >= 3 && args[0] == "go" && args[1] == "mod" && args[2] == "tidy"
+            });
+        let mut missing = Vec::new();
+        if !has_dir("vendor") && !has_output {
+            missing.push("vendor/bin");
+        }
+        if !has_dir("vendor") && install_is_go_tidy && !has_file("go.sum") {
+            missing.push("go.sum");
+        }
+        if !missing.is_empty() {
+            notices.push(RootPreflightNotice {
+                title_key: "files.go_preflight_title",
+                hint_key: "files.go_preflight_hint",
+                missing,
+            });
+        }
+    }
+
+    if (has_file("requirements.txt") || has_file("pyproject.toml"))
+        && !has_dir(".venv")
+        && !has_dir("venv")
+    {
+        notices.push(RootPreflightNotice {
+            title_key: "files.python_preflight_title",
+            hint_key: "files.python_preflight_hint",
+            missing: vec![".venv"],
+        });
+    }
+
+    notices
 }

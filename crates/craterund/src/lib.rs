@@ -7,8 +7,8 @@ use craterun_core::{
     new_id, now_utc, CrateRunError, RequestedVia, Snippet, SourceKind, TrustLevel,
 };
 use craterun_detect::{
-    detect_project, diagnose_stderr, normalize_repo_input, parse_and_validate_craterun_toml,
-    NormalizedRepo,
+    apply_project_preflight, detect_project, diagnose_stderr, normalize_repo_input,
+    parse_and_validate_craterun_toml, plan_preflight_steps, NormalizedRepo, PreflightStep,
 };
 use craterun_doctor::run_doctor;
 use craterun_fs::{
@@ -21,7 +21,7 @@ use craterun_ipc::{
     HANDSHAKE_TIMEOUT, PROTOCOL_VERSION,
 };
 use craterun_os::AppPaths;
-use craterun_runner::{log_path_for_run, read_log_lines, RunnerState};
+use craterun_runner::{log_path_for_run, read_log_lines, PreviewStep, RunnerState};
 use craterun_sandbox::{ContainerEngine, SystemContainerEngine};
 use craterun_scan::scan_project;
 use craterun_secrets::{keychain_account, validate_secret_name, KeychainBackend, MemoryKeychain};
@@ -153,9 +153,10 @@ impl DaemonState {
                 let toml_path = root.join(".craterun.toml");
                 let config = if toml_path.is_file() {
                     let raw = std::fs::read_to_string(&toml_path).map_err(internal_err)?;
-                    Some(parse_and_validate_craterun_toml(&raw).map_err(|errs| {
+                    let parsed = parse_and_validate_craterun_toml(&raw).map_err(|errs| {
                         CrateRunError::Validation(serde_json::to_string(&errs).unwrap_or_default())
-                    })?)
+                    })?;
+                    Some(apply_project_preflight(&root, parsed))
                 } else {
                     detection.proposed_config.clone()
                 };
@@ -617,12 +618,28 @@ impl DaemonState {
             (p, r)
         };
         let cfg = load_or_detect_config(&root)?;
-        let preview = self.runner.create_preview(
+        let is_container = mode == "sandbox";
+        let use_python_venv = is_container || craterun_os::python_supports_venv();
+        let windows_host_venv = cfg!(windows) && !is_container;
+        let plan = plan_preflight_steps(&root, &cfg, use_python_venv, windows_host_venv);
+        let to_preview_step = |step: PreflightStep| PreviewStep {
+            phase: step.phase,
+            command: step.command,
+            note: step.note,
+        };
+        let preview = self.runner.create_preview_with_steps(
             &project.id,
             project.trust_level,
             project.trust_needs_reconfirm,
             mode,
             &cfg,
+            plan.pre_install_steps
+                .into_iter()
+                .map(to_preview_step)
+                .collect(),
+            plan.install_step.map(to_preview_step),
+            plan.build_steps.into_iter().map(to_preview_step).collect(),
+            plan.run_command,
         )?;
         let scan = scan_project(&root)?;
         Ok(json!({
@@ -687,11 +704,11 @@ impl DaemonState {
 
 fn load_or_detect_config(root: &Path) -> Result<craterun_core::RunConfig, CrateRunError> {
     let toml_path = root.join(".craterun.toml");
-    if toml_path.is_file() {
+    let cfg = if toml_path.is_file() {
         let raw = std::fs::read_to_string(&toml_path).map_err(internal_err)?;
         parse_and_validate_craterun_toml(&raw).map_err(|errs| {
             CrateRunError::Validation(serde_json::to_string(&errs).unwrap_or_default())
-        })
+        })?
     } else {
         let det = detect_project(root)?;
         det.proposed_config.ok_or_else(|| {
@@ -699,8 +716,9 @@ fn load_or_detect_config(root: &Path) -> Result<craterun_core::RunConfig, CrateR
                 "runtime tidak terdeteksi dan .craterun.toml belum ada; tambahkan .craterun.toml"
                     .into(),
             )
-        })
-    }
+        })?
+    };
+    Ok(apply_project_preflight(root, cfg))
 }
 
 fn opt_str<'a>(params: &'a Value, key: &str) -> &'a str {
@@ -1112,6 +1130,359 @@ mod tests {
         .await
         .unwrap();
         let _ = handle.await;
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn node_preflight_injects_npm_install_when_dirs_missing() {
+        let tmp = std::env::temp_dir().join(format!("cr-node-pre-{}", new_id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("package.json"), r#"{"scripts":{"dev":"vite"}}"#).unwrap();
+        std::fs::write(
+            tmp.join(".craterun.toml"),
+            "[runtime]\nname = \"node\"\n\n[run]\ncommand = [\"npm\", \"run\", \"dev\"]\n",
+        )
+        .unwrap();
+
+        let cfg = load_or_detect_config(&tmp).unwrap();
+        assert_eq!(cfg.run.install, Some(vec!["npm".into(), "install".into()]));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn preflight_handles_rust_go_and_python_requirements() {
+        let tmp_rust = std::env::temp_dir().join(format!("cr-rust-pre-{}", new_id()));
+        std::fs::create_dir_all(tmp_rust.join("src")).unwrap();
+        std::fs::write(
+            tmp_rust.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp_rust.join(".craterun.toml"),
+            "[runtime]\nname = \"rust\"\n\n[run]\ncommand = [\"cargo\", \"run\", \"--release\"]\n",
+        )
+        .unwrap();
+        let rust_cfg = load_or_detect_config(&tmp_rust).unwrap();
+        assert_eq!(
+            rust_cfg.run.install,
+            Some(vec!["cargo".into(), "build".into(), "--release".into()])
+        );
+        let _ = std::fs::remove_dir_all(&tmp_rust);
+
+        let tmp_go = std::env::temp_dir().join(format!("cr-go-pre-{}", new_id()));
+        std::fs::create_dir_all(&tmp_go).unwrap();
+        std::fs::write(
+            tmp_go.join("go.mod"),
+            "module example.com/demo\n\ngo 1.22\n",
+        )
+        .unwrap();
+        std::fs::write(tmp_go.join("main.go"), "package main\nfunc main() {}\n").unwrap();
+        let go_cfg = load_or_detect_config(&tmp_go).unwrap();
+        assert_eq!(
+            go_cfg.run.install,
+            Some(vec!["go".into(), "mod".into(), "download".into()])
+        );
+        assert_eq!(
+            go_cfg.run.command,
+            vec!["go".to_string(), "run".to_string(), ".".to_string()]
+        );
+        let _ = std::fs::remove_dir_all(&tmp_go);
+
+        let tmp_py = std::env::temp_dir().join(format!("cr-py-pre-{}", new_id()));
+        std::fs::create_dir_all(&tmp_py).unwrap();
+        std::fs::write(tmp_py.join("requirements.txt"), "requests==2.32.0\n").unwrap();
+        std::fs::write(tmp_py.join("app.py"), "print('hi')\n").unwrap();
+        let py_cfg = load_or_detect_config(&tmp_py).unwrap();
+        assert_eq!(
+            py_cfg.run.install,
+            Some(vec![
+                "python".into(),
+                "-m".into(),
+                "pip".into(),
+                "install".into(),
+                "-r".into(),
+                "requirements.txt".into()
+            ])
+        );
+        assert_eq!(
+            py_cfg.run.command,
+            vec!["python".to_string(), "app.py".to_string()]
+        );
+        let _ = std::fs::remove_dir_all(&tmp_py);
+    }
+
+    #[tokio::test]
+    async fn auto_detected_python_project_runs_without_craterun_toml() {
+        let base = std::env::temp_dir().join(format!("cr-py-auto-{}", new_id()));
+        let proj_dir = base.join("py-app");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        std::fs::write(proj_dir.join("app.py"), "print('auto-py-ok')\n").unwrap();
+
+        let paths = AppPaths::from_root(base.join("data"), true);
+        let state = DaemonState::initialize(paths).unwrap();
+        let imp = state
+            .dispatch(
+                ClientKind::Ui,
+                "project.import",
+                json!({ "source": { "path": proj_dir.to_string_lossy() } }),
+            )
+            .await
+            .unwrap();
+        let pid = imp["project_id"].as_str().unwrap().to_string();
+        let req = state
+            .dispatch(
+                ClientKind::Ui,
+                "trust.request",
+                json!({ "project_id": pid, "to_level": "trusted" }),
+            )
+            .await
+            .unwrap();
+        let req_id = req["request_id"].as_str().unwrap().to_string();
+        state
+            .dispatch(
+                ClientKind::Ui,
+                "trust.confirm",
+                json!({ "request_id": req_id, "decision": "allow" }),
+            )
+            .await
+            .unwrap();
+
+        let pv = state
+            .dispatch(
+                ClientKind::Ui,
+                "run.preview",
+                json!({ "project_id": pid, "mode": "host" }),
+            )
+            .await
+            .unwrap();
+        let pv_token = pv["preview_token"].as_str().unwrap().to_string();
+        let run = state
+            .dispatch(
+                ClientKind::Ui,
+                "run.start",
+                json!({ "project_id": pid, "mode": "host", "preview_token": pv_token }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(run["exit_code"], 0);
+        let run_id = run["run_id"].as_str().unwrap().to_string();
+        let logs = state
+            .dispatch(
+                ClientKind::Ui,
+                "logs.read",
+                json!({ "run_id": run_id, "from_seq": 1 }),
+            )
+            .await
+            .unwrap();
+        assert!(logs["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["text"].as_str().unwrap_or("").contains("auto-py-ok")));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn run_preview_plans_preflight_steps_for_node_rust_go_and_python() {
+        let base = std::env::temp_dir().join(format!("cr-preview-all-{}", new_id()));
+        let paths = AppPaths::from_root(base.join("data"), true);
+        let state = DaemonState::initialize(paths).unwrap();
+
+        // Node with build script and missing node_modules + dist -> install, build, run
+        let node_dir = base.join("node-dist");
+        std::fs::create_dir_all(&node_dir).unwrap();
+        std::fs::write(
+            node_dir.join("package.json"),
+            r#"{"scripts":{"build":"tsc","start":"node dist/index.js"}}"#,
+        )
+        .unwrap();
+        let imp_node = state
+            .dispatch(
+                ClientKind::Ui,
+                "project.import",
+                json!({ "source": { "path": node_dir.to_string_lossy() } }),
+            )
+            .await
+            .unwrap();
+        let pv_node = state
+            .dispatch(
+                ClientKind::Ui,
+                "run.preview",
+                json!({ "project_id": imp_node["project_id"], "mode": "sandbox" }),
+            )
+            .await
+            .unwrap();
+        let node_steps = pv_node["steps"].as_array().unwrap();
+        assert_eq!(node_steps.len(), 3);
+        assert_eq!(node_steps[0]["phase"], "install");
+        assert_eq!(node_steps[1]["phase"], "build");
+        assert_eq!(node_steps[1]["command"], json!(["npm", "run", "build"]));
+        assert_eq!(node_steps[2]["phase"], "run");
+        assert_eq!(node_steps[2]["command"], json!(["npm", "start"]));
+
+        // Rust missing target/release -> build --release, run --release
+        let rust_dir = base.join("rust-app");
+        std::fs::create_dir_all(rust_dir.join("src")).unwrap();
+        std::fs::write(
+            rust_dir.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(rust_dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+        let imp_rust = state
+            .dispatch(
+                ClientKind::Ui,
+                "project.import",
+                json!({ "source": { "path": rust_dir.to_string_lossy() } }),
+            )
+            .await
+            .unwrap();
+        let pv_rust = state
+            .dispatch(
+                ClientKind::Ui,
+                "run.preview",
+                json!({ "project_id": imp_rust["project_id"], "mode": "sandbox" }),
+            )
+            .await
+            .unwrap();
+        let rust_steps = pv_rust["steps"].as_array().unwrap();
+        assert_eq!(rust_steps.len(), 2);
+        assert_eq!(rust_steps[0]["phase"], "build");
+        assert_eq!(
+            rust_steps[0]["command"],
+            json!(["cargo", "build", "--release"])
+        );
+        assert_eq!(
+            rust_steps[1]["command"],
+            json!(["cargo", "run", "--release"])
+        );
+
+        // Go missing vendor/bin/go.sum with cmd/api -> go mod tidy, go run ./cmd/api
+        let go_dir = base.join("go-app");
+        std::fs::create_dir_all(go_dir.join("cmd/api")).unwrap();
+        std::fs::write(
+            go_dir.join("go.mod"),
+            "module example.com/api\n\ngo 1.22\n\nrequire github.com/pkg/errors v0.9.1\n",
+        )
+        .unwrap();
+        std::fs::write(
+            go_dir.join("cmd/api/main.go"),
+            "package main\nfunc main() {}\n",
+        )
+        .unwrap();
+        let imp_go = state
+            .dispatch(
+                ClientKind::Ui,
+                "project.import",
+                json!({ "source": { "path": go_dir.to_string_lossy() } }),
+            )
+            .await
+            .unwrap();
+        let pv_go = state
+            .dispatch(
+                ClientKind::Ui,
+                "run.preview",
+                json!({ "project_id": imp_go["project_id"], "mode": "sandbox" }),
+            )
+            .await
+            .unwrap();
+        let go_steps = pv_go["steps"].as_array().unwrap();
+        assert_eq!(go_steps.len(), 2);
+        assert_eq!(go_steps[0]["command"], json!(["go", "mod", "tidy"]));
+        assert_eq!(go_steps[1]["command"], json!(["go", "run", "./cmd/api"]));
+
+        // Python with requirements.txt and app.py -> venv, pip install --only-binary=:all:, run app.py
+        let py_dir = base.join("py-reqs");
+        std::fs::create_dir_all(&py_dir).unwrap();
+        std::fs::write(py_dir.join("requirements.txt"), "# offline test\n").unwrap();
+        std::fs::write(py_dir.join("app.py"), "print('ok')\n").unwrap();
+        let imp_py = state
+            .dispatch(
+                ClientKind::Ui,
+                "project.import",
+                json!({ "source": { "path": py_dir.to_string_lossy() } }),
+            )
+            .await
+            .unwrap();
+        let pv_py = state
+            .dispatch(
+                ClientKind::Ui,
+                "run.preview",
+                json!({ "project_id": imp_py["project_id"], "mode": "sandbox" }),
+            )
+            .await
+            .unwrap();
+        let py_steps = pv_py["steps"].as_array().unwrap();
+        assert_eq!(py_steps.len(), 3);
+        assert_eq!(
+            py_steps[0]["command"],
+            json!(["python", "-m", "venv", ".venv"])
+        );
+        assert_eq!(
+            py_steps[1]["command"],
+            json!([
+                ".venv/bin/python",
+                "-m",
+                "pip",
+                "install",
+                "-r",
+                "requirements.txt",
+                "--only-binary=:all:"
+            ])
+        );
+        assert_eq!(
+            py_steps[2]["command"],
+            json!([".venv/bin/python", "app.py"])
+        );
+        assert!(pv_py["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["rule_id"] == "python-project-structure"));
+
+        // Execute the Python requirements.txt project end-to-end when host supports ensurepip/venv.
+        if craterun_os::python_supports_venv() {
+            let pid = imp_py["project_id"].as_str().unwrap().to_string();
+            let req = state
+                .dispatch(
+                    ClientKind::Ui,
+                    "trust.request",
+                    json!({ "project_id": pid, "to_level": "trusted" }),
+                )
+                .await
+                .unwrap();
+            let req_id = req["request_id"].as_str().unwrap().to_string();
+            state
+                .dispatch(
+                    ClientKind::Ui,
+                    "trust.confirm",
+                    json!({ "request_id": req_id, "decision": "allow" }),
+                )
+                .await
+                .unwrap();
+            let host_pv = state
+                .dispatch(
+                    ClientKind::Ui,
+                    "run.preview",
+                    json!({ "project_id": pid, "mode": "host" }),
+                )
+                .await
+                .unwrap();
+            let tok = host_pv["preview_token"].as_str().unwrap().to_string();
+            let started = state
+                .dispatch(
+                    ClientKind::Ui,
+                    "run.start",
+                    json!({ "project_id": pid, "mode": "host", "preview_token": tok }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(started["exit_code"], 0);
+            assert!(py_dir.join(".venv").is_dir());
+        }
+
         let _ = std::fs::remove_dir_all(&base);
     }
 }

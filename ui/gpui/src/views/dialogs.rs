@@ -1,11 +1,15 @@
 use craterun_core::{DefaultMode, FindingSeverity, IsolationLevel, Locale, TrustLevel};
 use craterun_i18n::tr;
-use gpui::{ClipboardItem, Context, Div, FontWeight, SharedString, Stateful, div, prelude::*, px};
+use gpui::{
+    ClipboardItem, Context, CursorStyle, Div, FontWeight, SharedString, Stateful, div, prelude::*,
+    px,
+};
 
 use crate::app_state::{ConfirmAction, CrateRunApp, ModalKind, TrustDialogChoice};
 use crate::assets::icon_svg;
 use crate::components::ui::{
-    danger_button, isolation_badge, primary_button, secondary_button, trust_badge,
+    ToastTone, danger_button, inset_card, isolation_badge, notice_card, primary_button,
+    secondary_button, trust_badge,
 };
 use crate::theme::{Palette, TypeScale};
 use crate::validation::preview_repo_input;
@@ -137,7 +141,7 @@ fn modal_frame(
                         .id("modal-close-x")
                         .flex_shrink_0()
                         .size(px(34.0))
-                        .rounded(px(8.0))
+                        .rounded(px(6.0))
                         .border_1()
                         .border_color(pal.divider)
                         .flex()
@@ -173,22 +177,13 @@ fn render_import_modal(
     let raw_url = app.import_url_input.read(cx).value().to_string();
     let preview = preview_repo_input(&raw_url);
 
-    let mut checks_col = div()
-        .p_3()
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(pal.divider)
-        .bg(pal.bg)
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(
-            div()
-                .text_size(px(ty.meta))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(pal.text_muted)
-                .child(tr(loc, "import.checks_title")),
-        );
+    let mut checks_col = inset_card(pal).p_3().gap_2().child(
+        div()
+            .text_size(px(ty.meta))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(pal.text_muted)
+            .child(tr(loc, "import.checks_title")),
+    );
     for chk in &preview.checks {
         let color = if chk.passed {
             pal.trusted
@@ -200,7 +195,7 @@ fn render_import_modal(
         checks_col = checks_col.child(
             div()
                 .flex()
-                .items_center()
+                .items_start()
                 .gap_2()
                 .text_size(px(ty.meta))
                 .text_color(if chk.passed {
@@ -208,7 +203,7 @@ fn render_import_modal(
                 } else {
                     pal.text_secondary
                 })
-                .child(div().flex_shrink_0().child(icon_svg(
+                .child(div().flex_shrink_0().pt(px(2.0)).child(icon_svg(
                     if chk.passed {
                         "icons/check.svg"
                     } else {
@@ -237,7 +232,7 @@ fn render_import_modal(
                         .text_color(pal.text_primary)
                         .child(tr(loc, "import.url_label")),
                 )
-                .child(div().w_full().child(app.import_url_input.clone())),
+                .child(app.import_url_input.clone()),
         )
         .child(
             div()
@@ -251,19 +246,13 @@ fn render_import_modal(
                         .text_color(pal.text_primary)
                         .child(tr(loc, "import.name_label")),
                 )
-                .child(div().w_full().child(app.import_name_input.clone())),
+                .child(app.import_name_input.clone()),
         )
         .child(checks_col)
         .when_some(preview.clone_argv_preview.clone(), |el, cmd| {
             el.child(
-                div()
+                inset_card(pal)
                     .p_3()
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(pal.divider)
-                    .bg(pal.bg)
-                    .flex()
-                    .flex_col()
                     .gap_1()
                     .child(
                         div()
@@ -273,6 +262,7 @@ fn render_import_modal(
                     )
                     .child(
                         div()
+                            .min_w_0()
                             .font_family("IBM Plex Mono")
                             .text_size(px(ty.meta))
                             .text_color(pal.text_primary)
@@ -284,7 +274,7 @@ fn render_import_modal(
             el.child(
                 div()
                     .p_3()
-                    .rounded(px(8.0))
+                    .rounded(px(6.0))
                     .border_1()
                     .border_color(pal.sandbox_border)
                     .bg(pal.sandbox_bg)
@@ -294,38 +284,23 @@ fn render_import_modal(
             )
         })
         .when_some(app.import_error.clone(), |el, err_msg| {
-            el.child(
-                div()
-                    .p_3()
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(pal.error_border)
-                    .bg(pal.error_bg)
-                    .text_color(pal.error)
-                    .text_size(px(ty.meta))
-                    .child(err_msg),
-            )
+            el.child(notice_card(
+                ToastTone::Error,
+                "icons/blocked.svg",
+                None,
+                err_msg.into(),
+                pal,
+                ty,
+            ))
         })
-        .child(
-            div()
-                .w_full()
-                .p_3()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(pal.warning_border)
-                .bg(pal.warning_bg)
-                .text_color(pal.warning)
-                .text_size(px(ty.meta))
-                .flex()
-                .items_start()
-                .gap_2()
-                .child(div().flex_shrink_0().pt(px(2.0)).child(icon_svg(
-                    "icons/untrusted.svg",
-                    16.0,
-                    pal.warning,
-                )))
-                .child(div().flex_1().min_w_0().child(tr(loc, "import.notice"))),
-        )
+        .child(notice_card(
+            ToastTone::Warning,
+            "icons/untrusted.svg",
+            None,
+            tr(loc, "import.notice").into(),
+            pal,
+            ty,
+        ))
         .child(
             div()
                 .pt_2()
@@ -398,9 +373,9 @@ fn render_trust_modal(
         let mut card = div()
             .id(SharedString::from(id))
             .p_4()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(if selected { accent } else { pal.border_control })
+            .rounded(px(6.0))
+            .border(px(if selected { 2.0 } else { 1.0 }))
+            .border_color(if selected { accent } else { pal.divider })
             .bg(if selected { accent_bg } else { pal.bg })
             .w_full()
             .flex()
@@ -434,10 +409,13 @@ fn render_trust_modal(
                     ),
             );
         if disabled {
-            card = card.opacity(0.45);
+            card = card.cursor(CursorStyle::OperationNotAllowed).opacity(0.45);
         } else {
             card = card
                 .cursor_pointer()
+                .when(!selected, |c| {
+                    c.hover(move |s| s.bg(pal.surface_hover).border_color(pal.border_control))
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(ModalKind::TrustDecision { choice: ch, .. }) = &mut this.modal {
                         *ch = Some(opt);
@@ -461,30 +439,18 @@ fn render_trust_modal(
         .flex()
         .flex_col()
         .gap_3()
-        .child(
-            div()
-                .w_full()
-                .p_3()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(pal.warning_border)
-                .bg(pal.warning_bg)
-                .text_color(pal.warning)
-                .text_size(px(ty.meta))
-                .flex()
-                .items_start()
-                .gap_2()
-                .child(div().flex_shrink_0().pt(px(2.0)).child(icon_svg(
-                    "icons/untrusted.svg",
-                    16.0,
-                    pal.warning,
-                )))
-                .child(div().flex_1().min_w_0().child(if sb_available {
-                    tr(loc, "trust_dialog.warning")
-                } else {
-                    tr(loc, "sandbox.status.readonly_only")
-                })),
-        )
+        .child(notice_card(
+            ToastTone::Warning,
+            "icons/untrusted.svg",
+            None,
+            if sb_available {
+                tr(loc, "trust_dialog.warning").into()
+            } else {
+                tr(loc, "sandbox.status.readonly_only").into()
+            },
+            pal,
+            ty,
+        ))
         .child(option_card(
             "trust-opt-sandbox",
             TrustDialogChoice::Sandbox,
@@ -638,12 +604,8 @@ fn render_preview_modal(
 
     if loading {
         body = body.child(
-            div()
+            inset_card(pal)
                 .p_4()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(pal.divider)
-                .bg(pal.bg)
                 .text_size(px(ty.body))
                 .text_color(pal.text_secondary)
                 .child(tr(loc, "preview.loading")),
@@ -652,7 +614,7 @@ fn render_preview_modal(
         body = body.child(
             div()
                 .p_4()
-                .rounded(px(8.0))
+                .rounded(px(6.0))
                 .border_1()
                 .border_color(pal.error_border)
                 .bg(pal.error_bg)
@@ -661,22 +623,17 @@ fn render_preview_modal(
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(err.summary.clone())
+                .child(div().min_w_0().child(err.summary.clone()))
                 .child(
                     div()
+                        .min_w_0()
                         .font_family("IBM Plex Mono")
                         .text_size(px(ty.meta))
                         .child(err.technical_detail.clone()),
                 ),
         );
     } else if let Some(pv) = preview {
-        let mut steps_box = div()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(pal.divider)
-            .bg(pal.bg)
-            .flex()
-            .flex_col();
+        let mut steps_box = inset_card(pal);
         for (idx, step) in pv.steps.iter().enumerate() {
             steps_box = steps_box.child(
                 div()
@@ -693,6 +650,7 @@ fn render_preview_modal(
                     )
                     .child(
                         div()
+                            .min_w_0()
                             .font_family("IBM Plex Mono")
                             .text_size(px(ty.body))
                             .text_color(pal.text_primary)
@@ -701,6 +659,7 @@ fn render_preview_modal(
                     .when_some(step.note.clone(), |el, note| {
                         el.child(
                             div()
+                                .min_w_0()
                                 .text_size(px(ty.meta))
                                 .text_color(pal.warning)
                                 .child(note),
@@ -758,7 +717,7 @@ fn render_preview_modal(
                 div()
                     .w_full()
                     .p_3()
-                    .rounded(px(8.0))
+                    .rounded(px(6.0))
                     .border_1()
                     .border_color(pal.divider)
                     .bg(pal.bg)
@@ -780,13 +739,7 @@ fn render_preview_modal(
                     ),
             );
         } else {
-            let mut list = div()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(pal.divider)
-                .bg(pal.bg)
-                .flex()
-                .flex_col();
+            let mut list = inset_card(pal);
             for (idx, f) in pv.findings.iter().take(shown_limit).enumerate() {
                 let col = match f.severity {
                     FindingSeverity::High => pal.error,
@@ -810,6 +763,7 @@ fn render_preview_modal(
                                 .flex()
                                 .items_center()
                                 .gap_2()
+                                .flex_wrap()
                                 .font_family("IBM Plex Mono")
                                 .text_size(px(ty.meta))
                                 .child(div().text_color(col).child(f.rule_id.clone()))
@@ -817,6 +771,7 @@ fn render_preview_modal(
                         )
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(ty.meta))
                                 .text_color(pal.text_primary)
                                 .child(f.message.clone()),
@@ -989,17 +944,12 @@ fn render_onboarding_modal(
             None => tr(loc, "sandbox.status.checking").to_string(),
         };
         body = body.child(
-            div()
+            inset_card(pal)
                 .p_4()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(pal.divider)
-                .bg(pal.bg)
-                .flex()
-                .flex_col()
                 .gap_2()
                 .child(
                     div()
+                        .min_w_0()
                         .font_family("IBM Plex Mono")
                         .text_size(px(ty.body))
                         .text_color(pal.sandbox)
@@ -1007,6 +957,7 @@ fn render_onboarding_modal(
                 )
                 .child(
                     div()
+                        .min_w_0()
                         .text_size(px(ty.meta))
                         .text_color(pal.text_muted)
                         .child(tr(loc, "disclaimer.sandbox")),
@@ -1126,13 +1077,7 @@ fn render_palette_modal(
 ) -> Div {
     let loc = app.locale;
     let items = app.palette_items(cx);
-    let mut list = div()
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(pal.divider)
-        .bg(pal.bg)
-        .flex()
-        .flex_col();
+    let mut list = inset_card(pal);
 
     if items.is_empty() {
         list = list.child(
@@ -1185,7 +1130,7 @@ fn render_palette_modal(
         .flex()
         .flex_col()
         .gap_3()
-        .child(div().w_full().child(app.palette_input.clone()))
+        .child(app.palette_input.clone())
         .child(list);
 
     modal_frame(
@@ -1337,11 +1282,7 @@ fn render_error_detail_modal(
     cx: &mut Context<CrateRunApp>,
 ) -> Div {
     let loc = app.locale;
-    let copy_payload = format!(
-        "{summary}
-
-{detail}"
-    );
+    let copy_payload = format!("{summary}\n\n{detail}");
 
     let body = div()
         .w_full()
@@ -1352,7 +1293,7 @@ fn render_error_detail_modal(
             div()
                 .w_full()
                 .p_3()
-                .rounded(px(8.0))
+                .rounded(px(6.0))
                 .border_1()
                 .border_color(pal.error_border)
                 .bg(pal.error_bg)
@@ -1400,16 +1341,12 @@ fn render_error_detail_modal(
                         .child(tr(loc, "error_detail.detail_label")),
                 )
                 .child(
-                    div()
+                    inset_card(pal)
                         .id("error-detail-scroll")
                         .w_full()
                         .max_h(px(260.0))
                         .overflow_y_scroll()
                         .p_3()
-                        .rounded(px(8.0))
-                        .border_1()
-                        .border_color(pal.divider)
-                        .bg(pal.bg)
                         .font_family("IBM Plex Mono")
                         .text_size(px(ty.meta))
                         .text_color(pal.text_primary)
@@ -1436,7 +1373,7 @@ fn render_error_detail_modal(
                         cx.write_to_clipboard(ClipboardItem::new_string(copy_payload.clone()));
                         this.push_toast(
                             tr(this.locale, "error_detail.copied"),
-                            crate::components::ui::ToastTone::Neutral,
+                            ToastTone::Neutral,
                             cx,
                         );
                     }),

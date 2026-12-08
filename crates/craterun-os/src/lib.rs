@@ -264,6 +264,20 @@ pub fn detect_python_argv() -> Vec<String> {
     }
 }
 
+/// Memeriksa apakah interpreter Python host mendukung pembuatan `.venv` lengkap dengan `ensurepip`.
+pub fn python_supports_venv() -> bool {
+    let argv = detect_python_argv();
+    let Some((program, prefix_args)) = argv.split_first() else {
+        return false;
+    };
+    let mut cmd = Command::new(program);
+    configure_background_command(&mut cmd);
+    cmd.args(prefix_args)
+        .args(["-c", "import venv, ensurepip"])
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
 #[cfg(unix)]
 pub fn set_dir_owner_only(path: &Path) -> Result<(), CrateRunError> {
     use std::os::unix::fs::PermissionsExt;

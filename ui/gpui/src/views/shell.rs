@@ -416,7 +416,7 @@ pub fn render_sidebar(
             div().p_3().border_t_1().border_color(pal.divider).child(
                 div()
                     .p_2()
-                    .rounded(px(8.0))
+                    .rounded(px(6.0))
                     .border_1()
                     .border_color(pal.divider)
                     .bg(pal.bg)
@@ -436,6 +436,8 @@ pub fn render_sidebar(
                     .when(expanded, |el| {
                         el.child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
                                 .flex_col()
                                 .overflow_hidden()
@@ -708,7 +710,7 @@ pub fn render_toast_stack(
                 .text_color(fg)
                 .text_size(px(ty.meta))
                 .flex()
-                .items_center()
+                .items_start()
                 .justify_between()
                 .gap_2()
                 .child(div().flex_1().min_w_0().child(toast.message.clone()))
@@ -750,6 +752,7 @@ pub fn render_toast_stack(
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
+                                .hover(move |s| s.bg(pal.surface_hover))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.dismiss_toast(tid, cx);
                                 }))

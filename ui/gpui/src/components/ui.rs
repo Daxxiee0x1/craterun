@@ -24,6 +24,74 @@ pub struct ToastNotice {
     pub tone: ToastTone,
 }
 
+/// Primary elevated card surface for workspace panels and settings sections.
+pub fn surface_card(pal: Palette) -> Div {
+    div()
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(pal.divider)
+        .bg(pal.surface)
+        .flex()
+        .flex_col()
+}
+
+/// Recessed concentric sub-card nested inside a `surface_card`.
+pub fn inset_card(pal: Palette) -> Div {
+    div()
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(pal.divider)
+        .bg(pal.bg)
+        .flex()
+        .flex_col()
+}
+
+/// Semantic notice card with non-shrinking icon and wrapped body text.
+pub fn notice_card(
+    tone: ToastTone,
+    icon: &'static str,
+    title: Option<SharedString>,
+    body: SharedString,
+    pal: Palette,
+    ty: TypeScale,
+) -> Div {
+    let (fg, bg, border) = match tone {
+        ToastTone::Neutral => (pal.text_secondary, pal.bg, pal.divider),
+        ToastTone::Trusted => (pal.trusted, pal.trusted_bg, pal.trusted_border),
+        ToastTone::Warning => (pal.warning, pal.warning_bg, pal.warning_border),
+        ToastTone::Error => (pal.error, pal.error_bg, pal.error_border),
+    };
+    let mut text_col = div().flex_1().min_w_0().flex().flex_col().gap_1();
+    if let Some(heading) = title {
+        text_col = text_col.child(
+            div()
+                .text_size(px(ty.meta))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(fg)
+                .child(heading),
+        );
+    }
+    text_col = text_col.child(div().text_size(px(ty.meta)).text_color(fg).child(body));
+
+    div()
+        .w_full()
+        .p_3()
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .flex()
+        .items_start()
+        .gap_2()
+        .child(
+            div()
+                .flex_shrink_0()
+                .pt(px(2.0))
+                .child(icon_svg(icon, 15.0, fg)),
+        )
+        .child(text_col)
+}
+
 /// Fixed-shape TrustBadge pairing pictogram + localized text label (UX-09, UX-10, UX-18).
 pub fn trust_badge(
     level: TrustLevel,
@@ -260,7 +328,7 @@ pub fn secondary_button(
         .id(id)
         .min_h(px(if compact { 32.0 } else { 40.0 }))
         .px(px(if compact { 10.0 } else { 14.0 }))
-        .rounded(px(8.0))
+        .rounded(px(if compact { 6.0 } else { 8.0 }))
         .flex()
         .items_center()
         .justify_center()
@@ -284,8 +352,39 @@ pub fn secondary_button(
             FontWeight::MEDIUM
         })
         .cursor_pointer()
-        .hover(move |s| s.bg(pal.surface_hover))
+        .hover(move |s| s.bg(pal.surface_hover).border_color(pal.text_secondary))
         .on_click(on_click)
+        .child(label.into())
+}
+
+pub fn compact_icon_button(
+    id: impl Into<ElementId>,
+    icon: &'static str,
+    label: impl Into<SharedString>,
+    pal: Palette,
+    ty: TypeScale,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .min_w_0()
+        .min_h(px(32.0))
+        .px(px(10.0))
+        .rounded(px(6.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .border_1()
+        .border_color(pal.border_control)
+        .bg(pal.surface)
+        .text_color(pal.text_primary)
+        .text_size(px(ty.meta))
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .hover(move |s| s.bg(pal.surface_hover).border_color(pal.text_secondary))
+        .on_click(on_click)
+        .child(icon_svg(icon, 14.0, pal.text_secondary))
         .child(label.into())
 }
 
@@ -301,7 +400,7 @@ pub fn danger_button(
         .id(id)
         .min_h(px(if compact { 32.0 } else { 40.0 }))
         .px(px(if compact { 10.0 } else { 14.0 }))
-        .rounded(px(8.0))
+        .rounded(px(if compact { 6.0 } else { 8.0 }))
         .flex()
         .items_center()
         .justify_center()

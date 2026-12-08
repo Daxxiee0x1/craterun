@@ -429,6 +429,14 @@ impl CrateRunApp {
             }
         })
         .detach();
+        cx.subscribe(&fs_new_entry_input, |this, _, ev, cx| {
+            if matches!(ev, TextInputEvent::Submitted) {
+                let raw = this.fs_new_entry_input.read(cx).value().trim().to_string();
+                let kind = if raw.ends_with('/') { "dir" } else { "file" };
+                this.create_new_fs_entry(kind, cx);
+            }
+        })
+        .detach();
         cx.subscribe(&snippet_search_input, |this, _, ev, cx| {
             if matches!(ev, TextInputEvent::Changed(_) | TextInputEvent::Submitted) {
                 this.reload_snippets(cx);
@@ -1512,7 +1520,13 @@ impl CrateRunApp {
         let Some(pid) = self.active_project_id.clone() else {
             return;
         };
-        let raw = self.fs_new_entry_input.read(cx).value().trim().to_string();
+        let raw = self
+            .fs_new_entry_input
+            .read(cx)
+            .value()
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
         if raw.is_empty() {
             return;
         }
@@ -1521,6 +1535,7 @@ impl CrateRunApp {
         } else {
             format!("{}/{raw}", self.fs_current_dir)
         };
+        let created_path = target.clone();
         let loc = self.locale;
         cx.spawn(async move |this, cx| {
             let res = cx
@@ -1532,6 +1547,9 @@ impl CrateRunApp {
                     app.fs_new_entry_input.update(cx, |i, cx| i.clear(cx));
                     let cur = app.fs_current_dir.clone();
                     app.navigate_fs_dir(cur, cx);
+                    if kind == "file" {
+                        app.open_fs_file(created_path, cx);
+                    }
                     app.push_toast(tr(loc, "action.create"), ToastTone::Trusted, cx);
                 }
                 Err(err) => app.push_error_toast(&err, cx),

@@ -4,7 +4,9 @@ use gpui::{Context, Div, FontWeight, Stateful, div, prelude::*, px};
 
 use crate::app_state::{ConfirmAction, CrateRunApp, ModalKind};
 use crate::assets::icon_svg;
-use crate::components::ui::{danger_button, primary_button, secondary_button};
+use crate::components::ui::{
+    ToastTone, danger_button, notice_card, primary_button, secondary_button, surface_card,
+};
 use crate::theme::{Palette, TextScale, ThemeMode, TypeScale};
 
 pub fn render_settings(
@@ -46,15 +48,8 @@ pub fn render_settings(
 
     // Section 1: Appearance & Accessibility
     scroll = scroll.child(
-        div()
-            .w_full()
+        surface_card(pal)
             .max_w(px(860.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(pal.divider)
-            .bg(pal.surface)
-            .flex()
-            .flex_col()
             .child(
                 div()
                     .px_5()
@@ -125,6 +120,8 @@ pub fn render_settings(
                     .flex_wrap()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap_1()
@@ -144,6 +141,7 @@ pub fn render_settings(
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .flex()
                             .gap_2()
                             .child(secondary_button(
@@ -237,6 +235,8 @@ pub fn render_settings(
                     .gap_4()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap_1()
@@ -254,7 +254,7 @@ pub fn render_settings(
                                     .child(tr(loc, "settings.reduced_motion.desc")),
                             ),
                     )
-                    .child(secondary_button(
+                    .child(div().flex_shrink_0().child(secondary_button(
                         "set-reduced-motion",
                         if app.reduced_motion { "ON" } else { "OFF" },
                         app.reduced_motion,
@@ -264,7 +264,7 @@ pub fn render_settings(
                         cx.listener(|this, _, _, cx| {
                             this.toggle_reduced_motion(cx);
                         }),
-                    )),
+                    ))),
             ),
     );
 
@@ -372,15 +372,8 @@ pub fn render_settings(
     }
 
     scroll = scroll.child(
-        div()
-            .w_full()
+        surface_card(pal)
             .max_w(px(860.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(pal.divider)
-            .bg(pal.surface)
-            .flex()
-            .flex_col()
             .child(
                 div()
                     .px_5()
@@ -468,15 +461,8 @@ pub fn render_settings(
 
     // Section 3: Optional Update Check (off by default, FR-48) + Daemon Shutdown (FR-37)
     scroll = scroll.child(
-        div()
-            .w_full()
+        surface_card(pal)
             .max_w(px(860.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(pal.divider)
-            .bg(pal.surface)
-            .flex()
-            .flex_col()
             .child(
                 div()
                     .px_5()
@@ -490,6 +476,8 @@ pub fn render_settings(
                     .flex_wrap()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap_1()
@@ -523,6 +511,7 @@ pub fn render_settings(
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .flex()
                             .gap_2()
                             .child(secondary_button(
@@ -563,11 +552,13 @@ pub fn render_settings(
                     .gap_4()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .text_size(px(ty.body))
                             .text_color(pal.text_secondary)
                             .child(tr(loc, "daemon.shutdown.confirm")),
                     )
-                    .child(danger_button(
+                    .child(div().flex_shrink_0().child(danger_button(
                         "daemon-shutdown-btn",
                         tr(loc, "daemon.shutdown"),
                         false,
@@ -577,21 +568,14 @@ pub fn render_settings(
                             this.modal = Some(ModalKind::Confirm(ConfirmAction::ShutdownDaemon));
                             cx.notify();
                         }),
-                    )),
+                    ))),
             ),
     );
 
     // Section 4: Advanced P2 settings (collapsed and off by default, UX-05)
     scroll.child(
-        div()
-            .w_full()
+        surface_card(pal)
             .max_w(px(860.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(pal.divider)
-            .bg(pal.surface)
-            .flex()
-            .flex_col()
             .child(
                 div()
                     .px_5()
@@ -602,6 +586,8 @@ pub fn render_settings(
                     .gap_3()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap_1()
@@ -619,7 +605,7 @@ pub fn render_settings(
                                     .child(tr(loc, "settings.advanced.desc")),
                             ),
                     )
-                    .child(secondary_button(
+                    .child(div().flex_shrink_0().child(secondary_button(
                         "adv-toggle-btn",
                         tr(loc, "settings.advanced.toggle"),
                         app.show_advanced_settings,
@@ -630,7 +616,7 @@ pub fn render_settings(
                             this.show_advanced_settings = !this.show_advanced_settings;
                             cx.notify();
                         }),
-                    )),
+                    ))),
             )
             .when(app.show_advanced_settings, |el| {
                 el.child(adv_row(
@@ -811,26 +797,14 @@ pub fn render_settings(
                                     .child(div().w_full().child(app.ai_api_key_input.clone())),
                             )
                             .when_some(app.ai_url_warning.as_ref(), |w_el, warn| {
-                                w_el.child(
-                                    div()
-                                        .w_full()
-                                        .p_3()
-                                        .rounded(px(8.0))
-                                        .border_1()
-                                        .border_color(pal.warning_border)
-                                        .bg(pal.warning_bg)
-                                        .text_color(pal.warning)
-                                        .text_size(px(ty.meta))
-                                        .flex()
-                                        .items_start()
-                                        .gap_2()
-                                        .child(div().flex_shrink_0().pt(px(2.0)).child(icon_svg(
-                                            "icons/untrusted.svg",
-                                            16.0,
-                                            pal.warning,
-                                        )))
-                                        .child(div().flex_1().min_w_0().child(warn.clone())),
-                                )
+                                w_el.child(notice_card(
+                                    ToastTone::Warning,
+                                    "icons/untrusted.svg",
+                                    None,
+                                    warn.clone().into(),
+                                    pal,
+                                    ty,
+                                ))
                             })
                             .child(
                                 div()
@@ -901,11 +875,13 @@ fn adv_row(
         .gap_3()
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .text_size(px(ty.body))
                 .text_color(pal.text_primary)
                 .child(label),
         )
-        .child(secondary_button(
+        .child(div().flex_shrink_0().child(secondary_button(
             id,
             if enabled { "ON" } else { "OFF" },
             enabled,
@@ -913,5 +889,5 @@ fn adv_row(
             pal,
             ty,
             on_click,
-        ))
+        )))
 }
